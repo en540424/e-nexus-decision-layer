@@ -7,7 +7,7 @@
 import { strict as assert } from 'node:assert';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, parse } from 'node:path';
 import { test } from 'node:test';
 import { initNodeConfig, loadPolicy, markRetired, readNodeConfig, setRole, thresholdsFor, validateNodeConfig } from '../scripts/lib/storage/node-config.mjs';
 import { addPreserve, admit, confirmPreserve, endSession, finishSession, listSessions, planCleanup, registerEntry, registerUse, release, startSession } from '../scripts/lib/storage/session-ledger.mjs';
@@ -364,11 +364,14 @@ test('CLI：classify は固定ルールに無い種類を決めない（exit 1�
     assert.equal(await guardMain(['admit', '--session']), 2);
     const file = join(f.root, 'node.json');
     const probe = fakeProbe({ platform: process.platform === 'win32' ? 'win32' : 'darwin', home: f.root });
-    assert.equal(await nodeMain(['init', '--role', 'dev-additional', '--scratch-root', join(f.root, 'work', 'scratch'), '--state-root', join(f.root, 'st'), '--gdrive', 'api-only', '--dropbox', 'api-only'], { file, probe }), 0);
+    // Windows の一時 folder は AppData の下＝policy の「触らない場所」で doctor が scratch_policy の FAIL を出す（実の policy を読む CLI は fixture の policy の緩めが効かない）。作らない別の場所を書くだけ（fakeProbe は isDir=true・status は statfs を読むだけ）
+    const scratchRoot = process.platform === 'win32' ? join(parse(f.root).root, `enexus-sg-cli-test-${process.pid}`, 'scratch') : join(f.root, 'work', 'scratch');
+    assert.equal(await nodeMain(['init', '--role', 'dev-additional', '--scratch-root', scratchRoot, '--state-root', join(f.root, 'st'), '--gdrive', 'api-only', '--dropbox', 'api-only'], { file, probe }), 0);
     assert.equal(await nodeMain(['init', '--role', 'dev-additional'], { file, probe }), 1);
     assert.equal(await nodeMain(['doctor'], { file, probe }), 0);
     assert.equal(await nodeMain(['mark-retired', '--confirm', 'dev-wrong'], { file, probe }), 2);
     assert.equal(await guardMain(['status'], { nodeFile: file }), 0);
+    assert.doesNotMatch(lines.at(-1), /空き \? GiB/, '最初の start の前（scratch・state が無い）でも空きを測る');
   } finally { console.log = log; console.error = err; f.done(); }
 });
 

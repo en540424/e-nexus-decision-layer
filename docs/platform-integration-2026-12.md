@@ -29,11 +29,11 @@ Vault の正本・開発ログへの反映は Mac から書けないので devlo
 | Phase | 内容 | 状態 | 根拠・残り |
 |---|---|---|---|
 | 0 | 現状の監査 | **完了** | §3 の分類。Vault origin と一致（未取り込み 0）。decision-layer の test 基準 1104 件（pass 1099・skip 5・fail 0） |
-| 1 | 全 PC 共通の容量管理・終了時の整理 | **Mac で実装・実機稼働**／Windows は未導入 | `scripts/storage-guard.mjs`・`policies/storage/storage-policy.json`・`docs/storage-operations.md`。Mac の decision-layer の Claude Code に SessionStart・UserPromptSubmit（heartbeat）・SessionEnd の hook（local 設定）。独立監査 2 回（1 回目で削除の範囲の外れ 10 件・2 回目で 1 件を再現 → 作り直し・全部を回帰の試験に）。模擬の試験 29 件。残り：Windows 2 台への導入（台帳 `storage-guard-windows`）・会社 PC の実測（`office-pc-storage-baseline`）・Project Guard からの呼び出し（Vault の判断） |
-| 2 | PC の交換・新規導入 | **道具と手順を実装・Mac を登録**／Windows は未登録 | `scripts/device-node.mjs`・`policies/storage/device-roles.json`・`docs/device-lifecycle.md`。Mac mini＝runtime-node（doctor FAIL 0・1 台だけの仕事 6 つが稼働）。4 台の模擬（自宅・会社・Mac・4 台目）と Mac の交換の模擬は試験で通過 |
+| 1 | 全 PC 共通の容量管理・終了時の整理 | **Mac で実装・実機稼働**／会社 PC は実機で導入（手作業の start／finish・§9）・自宅ノートは未導入 | `scripts/storage-guard.mjs`・`policies/storage/storage-policy.json`・`docs/storage-operations.md`。Mac の decision-layer の Claude Code に SessionStart・UserPromptSubmit（heartbeat）・SessionEnd の hook（local 設定）。独立監査 2 回（1 回目で削除の範囲の外れ 10 件・2 回目で 1 件を再現 → 作り直し・全部を回帰の試験に）。模擬の試験 29 件。残り：Windows 2 台への導入（台帳 `storage-guard-windows`）・会社 PC の実測（`office-pc-storage-baseline`）・Project Guard からの呼び出し（Vault の判断） |
+| 2 | PC の交換・新規導入 | **道具と手順を実装・Mac と会社 PC を登録**（§9）／自宅ノートは未登録 | `scripts/device-node.mjs`・`policies/storage/device-roles.json`・`docs/device-lifecycle.md`。Mac mini＝runtime-node（doctor FAIL 0・1 台だけの仕事 6 つが稼働）。4 台の模擬（自宅・会社・Mac・4 台目）と Mac の交換の模擬は試験で通過 |
 | 3 | Claude Duet の受付 | **接続済み**（2026-12-04：connector「E-nexus MCP」・Claude のチャットと Duet の画面の往復は Human が確認、Mac の store で duet-commander の succeeded・監査の鎖・鍵の値なしを確認）。**1 回の質問で答える状態の写しを本番で有効にした**（2026-12-04 08:18Z・duet-commander の e-nexus／e-step・進捗なし。次の回から 5 分ごとに snapshot_pushed、Duet の鍵で get_task_status task_ref snapshot.e-nexus が 1 回で読める）、VPS の新しい道具 get_status_snapshot は未導入。Grok は並べて残す（段 3 は未実施）。詳細 `docs/claude-duet.md` §8 | 台帳 snapshot-enable・vps-intake-snapshot-deploy・snapshot-progress-projects・duet-instruction・task-done-notify・grok-intake-retire |
 | 4 | Hermes・Claude Code の実行の統合 | **既存のまま維持と決定**（コードの変更なし） | §5。Hermes は `hermes.task`（毎回 Human の承認・有料）だけ、定型の見張りは host-health 等の決まった program、Claude Code を Duet から無人で起動する経路は作らない。executor-route の rules（Hermes を無人の推奨先にしない）は変えない |
-| 5 | 3 台・クラウドの統合の検収 | **Mac だけ実機**・ほかは模擬 | Mac：doctor・storage-guard の start／admit／dry-run finish・hook の見本の入力。自宅・会社 PC・Google Drive・Dropbox の実機の検収は Windows 側（Vault の 12-01〜02 の記録：Drive 93,833 file 照合済み・Dropbox 副保管 308／308・DR の onlineOnly 本番適用＝再実装しない） |
+| 5 | 3 台・クラウドの統合の検収 | **Mac と会社 PC が実機**（§9）・自宅ノートは模擬 | Mac：doctor・storage-guard の start／admit／dry-run finish・hook の見本の入力。自宅・会社 PC・Google Drive・Dropbox の実機の検収は Windows 側（Vault の 12-01〜02 の記録：Drive 93,833 file 照合済み・Dropbox 副保管 308／308・DR の onlineOnly 本番適用＝再実装しない） |
 | 6 | 正本・運用への統合 | **relay で提案**（Vault は Windows が反映） | relay の封に、Vault 正本への追記の案（作業ファイル保存・終了時整理 §5-2 に storage-guard、移行キット §8 に device-node、Task Hub 系に Duet・Grok 退役）を入れる |
 
 ## 3. 現状の分類（Phase 0）
@@ -144,3 +144,31 @@ Grok の撤去の順（`docs/claude-duet.md` §4 段 3 と §7 の C 区分。Du
 
 既存の仕組み（`claude --bg`・dev-session・reboot-check・Task Hub・Hermes・storage-guard の hook・LaunchAgent）に、Claude Code の作業を無人で再開する物は無い。作ることも規則が禁じる（`docs/dev-session.md`「再起動の後の自動の再開は…作らない」・`docs/claude-duet.md`「Duet から Claude Code を自動で起動する経路は作らない」）。**再開は Human の 1 行**：`claude --resume`（同じ会話）・`claude agents` → `claude attach <id>`（`--bg` の失敗）・新しい session に §0 の引用。再起動の後は `node scripts/reboot-check.mjs`。利用の上限・context の上限の特別な扱いは無い（再開の地点はこの §8 と台帳）。
 
+
+## 9. 会社 PC（Windows 11・dev-standby）の実機導入（2026-12-04 夜・Windows の Claude Code）
+
+公開 repo なので、端末の名前・ユーザー名・device_id は書かない（device_id は会社 PC の `~/.enexus/node.json` だけ）。Vault 側の記録は Vault の開発ログ（2026-12-04 の会社 PC の導入のログ）。
+
+### 9-1. 結果
+
+| # | 仕事 | 状態 | 根拠 |
+|---|---|---|---|
+| 1 | relay の未取り込み（台帳 `relay-ingest-backlog`） | **取り込み済み** | 会社 PC＝Vault 正本 PC（relay の README・`.vault-authority.json`・これまでの ack の push 元）。54 封（新規 15・追記 39＝§8-1 の 53 封＋18:46 の追記 1 封）を Vault へ（commit `7af657f6`・origin/master）→ ack を push。`devlog status --fetch`：未取り込み 0・取り込み済み 84。追記への追記（`relay:<追記の id>`）12 封は受信側が new しか解決せず held だった＝送り手の手順書（「`relay:<前の relay_id>`」）と食い違う受信側の不具合。Vault の受信側を直し（追記の鎖をたどる・試験つき）取り込んだ。**送り手（Mac）の変更は不要** |
+| 2 | 端末の登録（`device-node init`） | **登録済み**（dev-standby） | Google Drive は無い（`--gdrive none`・G: も client も無い）、Dropbox は online-only（folder の属性が unpinned）。守る場所：Dropbox・`C:\AI-Media-Assets`（無い）・OneDrive・Trading Lab の 2 repo。`doctor`：FAIL 0・WARN 0。2 回目の `init` は exit 1 で node.json は不変。DR の machineId・role（standby）は不変 |
+| 3 | 会社 PC の容量（台帳 `office-pc-storage-baseline`） | **実測** | C: 475.5 GiB・使用 144.4 GiB・空き 331.1 GiB（32%）。ほかの固定 disk は無い。基準（warn 50・block 35）を大きく上回る＝**仮の基準のままで困らない。provisional を外すのは Mac の Claude Code**（§4 の 3） |
+| 4 | storage-guard の実機 | **稼働**（手作業の start／finish。hook は未導入） | 試験の session で：admit 10 GiB → ok・300 GiB → block（exit 1）／scratch の中の junction は link だけを消し、外の sentinel は無傷／ハードリンクの先の file も無傷／開いたままの file（FileShare None）は EPERM で `finishing` に残り、閉じた後の 2 回目の finish で片づく／trash の残り 0 |
+| 5 | Windows で見つけて直した物 | **修正・回帰の試験** | (a) 新しい端末は最初の `start` の前に scratch・state が無く `status` の空きが「?」→ scratch_root のいちばん近い既存の親で測る（同じ volume） (b) PowerShell のパイプは stdin の頭に BOM を付け、hook が JSON を読めず黙って何もしない → BOM を外す（Claude Code の hook は BOM を付けないので本番の害は無いが、手で試すと動いていないように見える） (c) SessionEnd で空のまま終わった session の `finish` が「空き undefined」「git：repo なし」→ 表示 (d) CLI の試験が Windows の一時 folder（AppData の下＝policy の触らない場所）で doctor の FAIL → 試験だけ別の場所 (e) Windows では skip だった lock の試験の実機版（中の file を開いて rename を EPERM にする）。独立監査 2 回（Vault の開発ログ）で relay の受信側の修正の穴（却下の封筒を経由して範囲の外へ書ける）を見つけて直した |
+| 6 | 試験 | storage 系 33 件：pass 28・fail 0・skip 5（symlink・chmod の 5 件は Windows で作れない） | 全体の試験（最終のコード・1,178 件）を Windows で回すと pass 1,003・fail 138・skip 37。**fail は全部 Mac の runtime の道具の 31 file**（backup・Dropbox・Task Hub・Hermes・VPS の受け口・T7・host-health 等。symlink の EPERM・既存の file への rename の EPERM・POSIX の path の前提）＝Windows では動かさない物。Dropbox の 4 file は Windows で止まったまま終わらない（手で止めた）。共通の道具（storage-guard・device-node・Gateway の中心）の fail は 0 |
+| 7 | hook | **見本のまま・入れていない** | `.claude/settings*` の変更は Vault の規則で Human。Project Guard から呼ぶ案（Vault の開発ログの P3）も Human の判断。それまでは手作業の `start`／`finish` |
+
+### 9-2. 未試験のまま（会社 PC では確かめられない）
+
+- symlink（Developer Mode・管理者でない既定の OS ユーザーでは作れない＝作れない物は scratch にも置かれない）
+- FAT／exFAT の volume（会社 PC には無い。D: は CD）・Google Drive の stream（G: が無い）
+- Project Guard の SessionStart からの呼び出し（未採用）
+
+### 9-3. Mac へ返すこと
+
+- `storage-policy.json` の dev-standby の provisional を外すかの判断（実測：空き 331.1 GiB）
+- 全体の `npm test` を Windows で回す時の範囲（Mac の runtime の 31 file を platform で skip するか、Windows 用の test の script を分けるか）。Dropbox の 4 file が Windows で終わらない原因
+- relay の送り手の変更は不要（受信側で直した）

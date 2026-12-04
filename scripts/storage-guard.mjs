@@ -21,8 +21,8 @@
  */
 import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { relative, resolve } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { loadPolicy, readNodeConfig, thresholdsFor } from './lib/storage/node-config.mjs';
 import { addPreserve, admit, confirmPreserve, endSession, finishSession, freeBytesOf, heartbeat, listSessions, registerEntry, registerUse, release, startSession } from './lib/storage/session-ledger.mjs';
@@ -58,6 +58,11 @@ function gitTop(dir) {
 }
 
 const newSid = (now) => `s-${now.toISOString().slice(0, 10).replace(/-/g, '')}-${randomBytes(4).toString('hex')}`;
+
+function nearestExisting(p) {
+  let cur = resolve(p);
+  for (;;) { if (existsSync(cur)) return cur; const up = dirname(cur); if (up === cur) return cur; cur = up; }
+}
 
 function levelOf(freeGib, t) {
   if (freeGib == null) return 'unknown';
@@ -98,7 +103,8 @@ export function hookSessionStart(input, { node, policy, now = new Date(), freeBy
 }
 
 function readStdin() {
-  try { return readFileSync(0, 'utf8'); } catch { return ''; }
+  // Windows の PowerShell のパイプは先頭に BOM を付ける（2026-12-04 会社 PC の実機）。BOM のままでは JSON.parse が失敗し、hook が黙って何もしない
+  try { const s = readFileSync(0, 'utf8'); return s.charCodeAt(0) === 0xfeff ? s.slice(1) : s; } catch { return ''; }
 }
 
 export async function main(argv = process.argv.slice(2), { now = new Date(), nodeFile } = {}) {
@@ -140,7 +146,8 @@ export async function main(argv = process.argv.slice(2), { now = new Date(), nod
   try {
     switch (cmd) {
       case 'status': {
-        const free = freeBytesOf(node.scratch_root) ?? freeBytesOf(node.state_root);
+        // 新しい端末は最初の start まで scratch・state が無い＝statfs が測れない。scratch_root のいちばん近い既存の親で測る（同じ volume。2026-12-04 会社 PC の実機）
+        const free = freeBytesOf(nearestExisting(node.scratch_root)) ?? freeBytesOf(nearestExisting(node.state_root));
         const freeGib = free == null ? null : Math.round((free / GIB) * 100) / 100;
         const sessions = listSessions({ ...base, policy });
         out(a, { device_id: node.device_id, role: node.role, free_gib: freeGib, level: levelOf(freeGib, t), thresholds: t, sessions },
@@ -197,13 +204,13 @@ export async function main(argv = process.argv.slice(2), { now = new Date(), nod
         const sp = (p) => shortPath(p, node.scratch_root);
         out(a, r, [
           `${r.already_finished ? '既に終了済み（前回の報告）' : r.dry_run ? '計画だけ（消していない）' : '終了'}：session ${r.session}${r.recovered ? '（途中で終わった session の片づけ）' : ''}`,
-          `空き ${r.free_before_gib} → ${r.free_after_gib} GiB・片づけ ${r.deleted.length} 件 ${r.deleted_gib} GiB`,
+          r.empty ? '空の session（SessionEnd で空の scratch を消して終わった・片づけ 0 件）' : `空き ${r.free_before_gib} → ${r.free_after_gib} GiB・片づけ ${r.deleted.length} 件 ${r.deleted_gib} GiB`,
           ...r.deleted.map((d) => `  ${r.dry_run ? '消す予定' : '消した'}: ${sp(d.path)}（${d.gib} GiB）`),
           ...r.kept.map((k) => `  残す: ${sp(k.path)}（${k.reason}）`),
           ...r.needs_human.map((k) => `  Human の判断: ${sp(k.path)}（${k.kind}・${k.reason}）`),
           ...r.failed.map((k) => `  失敗（次回やり直す）: ${sp(k.path)}（${k.code}）`),
           `保全：確認済み ${r.preserve.confirmed.length}・未確認 ${r.preserve.pending.length}${r.preserve.pending.length ? '（未確認の物とその中は消していない）' : ''}`,
-          r.git ? `git：変更 ${r.git.changed}・未追跡 ${r.git.untracked}・未 push ${r.git.ahead}${r.git.upstream ? '' : '（upstream なし）'}` : 'git：repo なし',
+          r.git ? `git：変更 ${r.git.changed}・未追跡 ${r.git.untracked}・未 push ${r.git.ahead}${r.git.upstream ? '' : '（upstream なし）'}` : r.empty ? 'git：（空の session の報告には無い）' : 'git：repo なし',
         ].join('\n'));
         return r.failed?.length ? 1 : 0;
       }
