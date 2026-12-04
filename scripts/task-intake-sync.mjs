@@ -4,6 +4,8 @@
  *
  *   node scripts/task-intake-sync.mjs pull --inbox <dir> [--channel vps-intake] [--max 50]
  *   node scripts/task-intake-sync.mjs push --outbox <dir> --sent <dir> [--channel vps-intake]
+ *   node scripts/task-intake-sync.mjs snapshot --store <dir> [--channel vps-intake]   状態の写しを結果の板へ（2026-12-04・config.snapshot.enabled の時だけ。無ければ disabled・exit 0）
+ *   node scripts/task-intake-sync.mjs snapshot --store <dir> --retract yes         VPS に残った写しを中身の無い印で上書き（写しを止める・進捗を外す時。config.snapshot.sources の組）
  *
  * URL と channel の鍵は Keychain（E-NEXUS/edl/task-intake-url・E-NEXUS/edl/task-intake-<channel>。入れるのは Human）だけから読む。
  * どちらか無ければ `not_configured` を出して 0 で終わる（休眠）。結果はコードと件数だけで、鍵・本文は出さない。
@@ -13,7 +15,7 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ID_RE } from './lib/task-hub/wire.mjs';
-import { PULL_OFFSET_MAX, ack, keyFromHex, normalizeBase, pull, pushStatuses, requestClock, writeInbox } from './lib/task-hub/vps-client.mjs';
+import { PULL_OFFSET_MAX, ack, keyFromHex, normalizeBase, pull, pushSnapshots, pushStatuses, requestClock, writeInbox } from './lib/task-hub/vps-client.mjs';
 
 const MAX_PAGES = 10; // 1 回の pull で進むページ数の上限（残してある封を飛び越える分）
 const ACCOUNT = 'e-nexus'; // scripts/lib/env-file.mjs の readCredential と同じ
@@ -41,14 +43,21 @@ export function parseArgs(argv) {
 }
 
 /** 本体。keychain・fetchImpl・now を差し替えて test する。{ code, exit, ...件数 } を返す */
-export async function runSync({ argv, keychain = readKeychain, fetchImpl, now = Date.now }) {
+export async function runSync({ argv, keychain = readKeychain, fetchImpl, now = Date.now, buildSnapshotsImpl }) {
   const parsed = parseArgs(argv);
-  if (parsed.error || !['pull', 'push'].includes(parsed.command)) return { code: 'usage', exit: 2 };
+  if (parsed.error || !['pull', 'push', 'snapshot'].includes(parsed.command)) return { code: 'usage', exit: 2 };
   const { command, opts } = parsed;
   const channel = opts.channel ?? 'vps-intake';
   if (!ID_RE.test(channel)) return { code: 'usage', exit: 2 };
   if (command === 'pull' && !opts.inbox) return { code: 'usage', exit: 2 };
   if (command === 'push' && (!opts.outbox || !opts.sent)) return { code: 'usage', exit: 2 };
+  if (command === 'snapshot' && !opts.store) return { code: 'usage', exit: 2 };
+  // 写しは鍵を読む前に作る（休眠なら Keychain に触らない）
+  let snaps = null;
+  if (command === 'snapshot') {
+    try { snaps = await (buildSnapshotsImpl ?? defaultBuildSnapshots)(path.resolve(opts.store), channel, now(), opts.retract === 'yes'); } catch (e) { return { code: 'snapshot_build_failed', exit: 1, reason: String(e?.code ?? e?.message ?? '').slice(0, 60) }; }
+    if (snaps === null) return { code: 'disabled', exit: 0 };
+  }
   const baseUrl = keychain(KEYCHAIN_URL);
   const keyHex = keychain(keychainKeyTarget(channel));
   if (!baseUrl || !keyHex) return { code: 'not_configured', exit: 0 };
@@ -85,9 +94,29 @@ export async function runSync({ argv, keychain = readKeychain, fetchImpl, now = 
     return { code: 'pulled', exit: total.failed || total.kept ? 1 : 0, ...total };
   }
 
+  if (command === 'snapshot') {
+    const s = await pushSnapshots({ ...common, channel, items: snaps });
+    // 個々の拒否（VPS に無い source 等＝設定のずれ）は code で見せるが exit 0（5 分ごとに problem を出し続けない）。運びの失敗だけ exit 1
+    return { code: s.ok ? (s.rejected.length ? 'snapshot_partial' : opts.retract === 'yes' ? 'snapshot_retracted' : 'snapshot_pushed') : s.code, exit: s.ok ? 0 : 1, sent: s.sent, rejected: s.rejected.length, ...(s.stale ? { stale: s.stale } : {}) };
+  }
+
   const r = await pushStatuses({ ...common, outboxDir: path.resolve(opts.outbox), sentDir: path.resolve(opts.sent), channel });
   // 届かなかった物は outbox に残るので次の回で送り直す。通信の失敗だけ exit 1
   return { code: r.code ?? 'pushed', exit: (r.code && r.sent === 0 && r.kept > 0) || r.quarantined > 0 ? 1 : 0, sent: r.sent, kept: r.kept, invalid: r.invalid, rejected: r.rejected.length, quarantined: r.quarantined };
+}
+
+/** 本番の写し：store の config・台帳・Gateway（in-process の rules）で作る。config.snapshot が無効なら null */
+async function defaultBuildSnapshots(store, channel, now, retract = false) {
+  const { readFileSync } = await import('node:fs');
+  const { createPolicy, loadCatalog, validateConfig } = await import('./lib/task-hub/policy.mjs');
+  const { openStore } = await import('./lib/task-hub/store.mjs');
+  const { buildRetractions, buildSnapshots } = await import('./lib/task-hub/snapshot.mjs');
+  const raw = JSON.parse(readFileSync(path.join(store, 'config.json'), 'utf8'));
+  if (retract) { const r = buildRetractions({ config: validateConfig(raw), now }); return r.length ? r : null; }
+  if (raw?.snapshot?.enabled !== true) return null;
+  const config = validateConfig(raw);
+  const policy = createPolicy({ catalog: loadCatalog(), config });
+  return buildSnapshots({ store: openStore(store, { now: () => now }), config, policy, now, channel, attemptFile: path.join(store, 'snapshot-vault-fetch.attempt') });
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);

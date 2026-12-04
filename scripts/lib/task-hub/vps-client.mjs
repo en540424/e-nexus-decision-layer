@@ -233,3 +233,26 @@ export async function pushStatuses({ baseUrl, key, fetchImpl, now = Date.now, st
   }
   return out;
 }
+
+/**
+ * 状態の写し（snapshot.mjs）を結果の板へ置く（2026-12-04）。outbox を通さない（5 分ごとに作り直す物で、送れなければ次の回の新しい写しが置き換える）。
+ * 既存の /status と同じ封・同じ署名（channel の鍵）。state は succeeded、updated_at は作った時刻（VPS は同じ (source, task_ref) で新しい方だけを残す）。
+ * 返り値：{ ok, sent, rejected:[code], code? }
+ */
+export async function pushSnapshots({ baseUrl, key, fetchImpl, now = Date.now, stamp = requestClock(now), channel, items, timeoutMs }) {
+  const out = { ok: true, sent: 0, rejected: [] };
+  if (!normalizeBase(baseUrl) || !keyOk(key)) return { ...out, ok: false, code: 'bad_config' };
+  if (!items.length) return out;
+  const sealed = [];
+  for (const it of items) {
+    try { sealed.push(sealStatus(key, { channel, task_ref: it.task_ref, source: it.source, state: 'succeeded', updated_at: it.updated_at ?? now(), body: it.body })); } catch { out.rejected.push('seal_failed'); }
+  }
+  for (let i = 0; i < sealed.length; i += CLIENT_LIMITS.status_batch) {
+    const batch = sealed.slice(i, i + CLIENT_LIMITS.status_batch);
+    const r = await call({ baseUrl, key, fetchImpl, now, ts: stamp(), timeoutMs }, { method: 'POST', route: '/status', label: 'edl-status-v1', body: { statuses: batch } });
+    const results = r.ok && Array.isArray(r.json?.results) && r.json.results.length === batch.length ? r.json.results : null;
+    if (!results) return { ...out, ok: false, code: r.ok ? 'bad_response' : r.code };
+    for (const res of results) { if (res?.ok === true && res.code !== 'stale') out.sent += 1; else if (res?.ok === true) out.stale = (out.stale ?? 0) + 1; else out.rejected.push(typeof res?.code === 'string' ? res.code.slice(0, 40) : 'unknown'); }
+  }
+  return out;
+}

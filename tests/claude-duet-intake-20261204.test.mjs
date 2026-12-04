@@ -50,7 +50,7 @@ test('Duet の connector と同じ順（initialize → initialized → tools/lis
     assert.equal((await init.json()).result.protocolVersion, '2025-11-25');
     assert.equal((await call(env, H, 'notifications/initialized')).status, 202);
     const list = await (await call(env, H, 'tools/list', {})).json();
-    assert.deepEqual(list.result.tools.map((t) => t.name), ['submit_task', 'get_task_status', 'list_capabilities']);
+    assert.deepEqual(list.result.tools.map((t) => t.name), ['submit_task', 'get_task_status', 'get_status_snapshot', 'list_capabilities']);
     const caps = await (await call(env, H, 'tools/call', { name: 'list_capabilities', arguments: {} })).json();
     assert.match(caps.result.content[0].text, /Intents your key may submit: task\.status, status\.query/);
     const sub = await (await call(env, H, 'tools/call', { name: 'submit_task', arguments: { idempotency_key: 'duet-0001-status', business: 'e-nexus', intent: 'status.query', params: {}, summary: 'today status' } })).json();

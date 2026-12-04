@@ -114,6 +114,7 @@ export function parseEnvelope(input) {
     }
     if (raw.v !== ENVELOPE_VERSION) throw new Reject('version');
     const idempotency_key = idField(raw.idempotency_key, KEY_RE, 'idempotency_key');
+    if (idempotency_key.toLowerCase().startsWith('snapshot.')) throw new Reject('reserved_key'); // 状態の写しの予約（2026-12-04・snapshot.mjs）
     const business = idField(raw.business, BUSINESS_RE, 'business');
     const intent = idField(raw.intent, INTENT_RE, 'intent');
     if (!isPlain(raw.params)) throw new Reject('params');

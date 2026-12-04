@@ -74,6 +74,11 @@ export function cycle({ store = DEFAULT_STORE, max = DEFAULT_MAX, run = spawnSyn
     if (biz.exit === 0 && ['not_configured', 'not_due'].includes(biz.code)) steps.pop(); // 休眠・時刻前は段の一覧に残さない
   }
   if (pull.code !== 'not_configured') go('push', 'task-intake-sync.mjs', ['push', '--outbox', path.join(store, 'outbox'), '--sent', path.join(store, 'outbox-sent')]);
+  // 状態の写し（2026-12-04・docs/claude-duet.md §8）：config.snapshot.enabled の時だけ。無効なら段の一覧に残さない
+  if (pull.code !== 'not_configured' && !paused) {
+    const snap = go('snapshot', 'task-intake-sync.mjs', ['snapshot', '--store', store], 60_000); // Vault の fetch（20 秒・設定した時だけ）＋送り（15 秒）が入る枠
+    if (snap.exit === 0 && snap.code === 'disabled') steps.pop();
+  }
   const bad = steps.filter((x) => x.exit !== 0);
   // VPS の URL・鍵が Keychain に無い＝受け渡しは休眠（ok と区別して残す。定期の job がある時は host-health が warn にする）
   const code = bad.length ? 'problem' : breaker ? 'paused_breaker' : paused ? 'paused' : pull.code === 'not_configured' ? 'not_configured' : 'ok';

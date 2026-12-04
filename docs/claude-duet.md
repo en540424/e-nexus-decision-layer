@@ -128,3 +128,50 @@ Mac の config より先に Duet から依頼が来ると、Mac が「知らな�
 | C Grok 専用・移行の後に止める | VPS の `grok-commander` の source と鍵、Mac の Keychain `task-intake-bot-grok-commander`、Mac の config の `grok-commander`、EN司令塔の指示文（`docs/grok-bot.md` §3）、Windows ノート PC の Grok Bot の app、ledger の grok-* の行 | **Duet の往復の検収の後**に §4 段 3 で外す（Human・2026-12-04 の指示で段 1 とは分けた）。app の削除は Windows で Human。`docs/grok-bot.md` は記録として残す（頭に「退役」） |
 
 Grok 専用の定期実行・webhook は無かった（Grok からの依頼は VPS に置かれるだけで、Mac の cycle は source を問わない）。
+
+## 8. 1 回の質問で答える（状態の写し）と長い仕事の知らせ（2026-12-04 夜）
+
+### 8-1. 2 回の質問が要った原因
+
+Duet → `submit_task` → VPS に預ける → **Mac が 5 分ごとに取りに行く**（Mac は外から呼ばれない・outbound だけ）→ 実行 → 結果の板 → Human がもう一度聞くと Duet が `get_task_status` で読む。
+結果は Mac が次の回で取り込むまで作られないので、1 回の会話の中では「受け付けた」しか返せなかった。
+さらに `status.query` の中身は host-health が **:20・:50 に作る監視の要約**（最大約 30 分古い）で、2026-12-04 の確認で 16 分前の物が出たのはこのため。
+
+### 8-2. 分類
+
+| 分類 | 何 | どう答える |
+|---|---|---|
+| A 即時の読み取り | Mac の稼働・監視の水準・Task Hub の件数・自分の依頼の一覧（最近・承認待ち・失敗・Hermes の結果）・記録済みの開発の進捗（設定した時だけ） | **状態の写し**：Mac が 5 分ごとの回で依頼元×business ごとに作り、既存の結果の板へ置く → Duet が 1 回の呼び出しで読む（task を作らない・待たない） |
+| B 短い安全な処理 | `note.record`（ai_check）・`report.morning` 等の無人の intent | 今は `submit_task`（次の回・最大約 5 分）。1 回の会話で終えるには Mac が早く取りに行く必要がある＝回の間隔を短くする（LaunchAgent の変更＝Human）か常駐の待ち受け（新しい常駐＝Human）。どちらも未実施 |
+| C 長い・承認の要る仕事 | `hermes.task`・file の変更・開発・deploy | 今のまま（毎回 Mac の端末で Human の承認）。同期の実行にしない |
+
+### 8-3. 状態の写し（実装済み・既定は無効）
+
+- Mac：`scripts/lib/task-hub/snapshot.mjs`。中身は既存の handler（`status.query` の detail・`task.status` の 4 つの一覧）を**その依頼元・その business の task として呼んだ結果だけ**で、`policy.classify` が auto と言った intent だけを入れる（依頼で取れる範囲を超えない）。他の依頼元の task は入らない
+- 鮮度：`built_at`（写しを作った時刻）・`runtime.generated_at` と `generated_age_min`（監視の要約の時刻と古さ）・`cycle.at`・本文の注意書き（リアルタイムではない・時刻と古さを必ず伝える）
+- 送り方：既存の `/status`（channel の鍵の HMAC）へ予約の task_ref `snapshot.<business>`。outbox を通さない（送れなければ次の回の新しい写しが置き換える）。5 分の回の最後の段 `snapshot`（`config.snapshot.enabled` が true の時だけ。無効なら段を出さず Keychain も読まない）
+- VPS（新しい版・**未導入**）：道具 `get_status_snapshot(business)`。その鍵の分だけ・その鍵に許された business だけを返し、VPS の時計で `freshness`（12 分まで fresh・60 分まで stale・それより古いと very_stale・無ければ missing と「submit_task で聞く」案内）・`age_minutes`・`served_at`・`snapshot_built_at`・`vps_received_at` を付ける。`snapshot.` で始まる idempotency_key の submit は `reserved_idempotency_key` で断る
+- **今の VPS（旧い版）のままでも読める**：写しは結果の板の 1 件なので、`get_task_status` に `task_ref: "snapshot.e-nexus"` で 1 回で読める（鮮度は本文の `built_at` で Duet が計算する）。新しい版では `get_task_status` の `snapshot.*` も `get_status_snapshot` と同じ扱い（鍵の business の検査・VPS の時計の鮮度・大文字小文字を問わない予約）
+- 作る組は **`config.snapshot.sources` に明示した依頼元×business だけ**（例 `{"duet-commander": ["e-nexus", "e-step"]}`）。VPS の鍵の businesses と同じにする（ずれた時に許されない business の写しを置かない＝独立監査 1）。Mac の取り込みも `snapshot.` で始まる key を `reserved_key` で拒み、拒否の知らせを板へ書かない
+- 止める・進捗を外す時は `node scripts/task-intake-sync.mjs snapshot --store <store> --retract yes` で VPS に残った写しを中身の無い印に替える（`get_status_snapshot` は missing を返す）
+- 記録済みの進捗（任意・既定は無し）：`config.snapshot.progress`（`vault_dir`・`projects`〔10 まで・それぞれに `businesses`・`subject_prefixes`（ERE で文字として）／`paths`〕・`fetch_minutes`〔30 以上・追跡の ref だけを fetch・20 秒で切る・失敗しても次は fetch_minutes 後〕）。Vault の origin/master の commit の件名（120 字まで）・日時・短い hash だけで、本文・差分は読まない。**実行中の Claude Code の session の中身ではない**（取れない。Remote Control は Human が直接見る用に残す）。E-STEP LINK は Mac の Vault の clone に見分けられる記録が無い＝「記録なし」と答える
+- 試験：`tests/claude-duet-snapshot-20261204.test.mjs`（1 回で読める〔x-api-key・Bearer〕・既存の道具と 5 分の往復・古さの表示と fresh→stale→very_stale・他の依頼元／許されない business／auto でない intent を返さない・違う鍵は 401・何度読んでも task を作らない・予約の key・Mac が止まると missing／very_stale・VPS の再起動で写しと預かった依頼が残る・Hermes は承認待ちのまま・無効なら何もせず Keychain も読まない・Grok の往復・本文の上限と鍵が出ない・進捗の絞りと fetch の条件）
+
+### 8-4. 長い仕事の完了の知らせ
+
+| 方法 | できるか | 根拠・制約 |
+|---|---|---|
+| 外から Duet の会話へ送る | **できない** | 公式の docs に API・webhook・外からの送り込みが無い（§1）。推測で作らない |
+| Duet が定期に自分で `get_status_snapshot` を見に行く | **未確認** | Duet は「決まった間隔で accounts を確かめる」と docs にあるが、custom connector の道具を自分で呼び直すかは書かれていない。Human が「終わったら教えて」と頼んだ時の Duet の実際の動きを見て決める |
+| 既存の Discord の通知（host-health の webhook）に「依頼が終わった」を足す | できる（**未実装・Human の判断**） | 既存の通知先・新しい課金なし。ただし今の方針は「知らせは少なく」（alert-policy）なので、`hermes.task` の完了・失敗と承認待ちだけに絞る案。結果の本文は送らず「終わった・Duet で聞いて」だけ |
+| 次に聞いた時に写しで分かる | **できる**（写しを有効にした後） | 写しの `tasks.recent`・`hermes` に完了と結果の要約の頭が入る＝もう一度の質問は 1 回で済む |
+
+知らせが失敗しても結果は失われない：結果は Mac の store と VPS の結果の板（14 日）に残り、写しにも出る。
+
+### 8-5. 有効にする順（Human の承認）
+
+1. **[Human が「snapshot を有効にする」と言う → Claude Code]** Mac の config に `"snapshot": {"enabled": true, "sources": {"duet-commander": ["e-nexus", "e-step"]}}` を足す（Duet の鍵の businesses は list_capabilities で e-nexus・e-step と確認済み。Grok は解約済みで VPS 側の businesses を確かめていないので入れない）（前の config を残す・次の回で段 `snapshot` が ok・`get_task_status task_ref snapshot.e-nexus` で 1 回で読める）。VPS は今の版のまま
+2. **[Human・Terminal]** VPS の受け口を新しい版へ（道具 `get_status_snapshot`・予約の key）：`bash deploy/vps-task-intake/connect-from-mac.sh --ssh <user@VPS> --intake`（`--source`・`--remove-source` なし。Grok と Duet の鍵・範囲は変わらない）→ Claude Code が `task-intake-edge-check --key-header x-api-key` で 12／12
+3. **[Human・任意]** 進捗を出す project と business を決める（案：e-nexus に 旅レートカメラ〔件名の頭 `旅レートカメラ`・`docs(tabirate`・`devlog(tabirate`・`docs(旅レートカメラ)`〕と 祭礼運営〔`APP-049`・`docs(APP-049)`・`祭礼運営`〕、fetch は 60 分ごと）。Vault の件名が VPS と Duet（Anthropic）へ渡るので Human の判断
+4. **[Human・Claude の設定の Personal preferences 等]** Duet への指示の 1 文：「E-NEXUS の状態・進捗の質問は E-nexus MCP の get_status_snapshot（business e-nexus）を最初に使い、無ければ get_task_status の task_ref snapshot.e-nexus を読む。答えには写しの作成時刻と古さを必ず書き、古い時は現在の状態と言わない」
+5. （任意）Discord の完了の知らせ・回の間隔の短縮は、使ってみてから決める

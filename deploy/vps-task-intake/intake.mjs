@@ -56,6 +56,10 @@ const INTENT_RE = /^[a-z][a-z0-9-]*(\.[a-z0-9-]+){1,3}$/;
 const CONTROL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
 
 const sha256hex = (data) => createHash('sha256').update(data).digest('hex');
+/** 状態の写しの予約の task_ref（Mac の scripts/lib/task-hub/snapshot.mjs と同じ）と鮮度の区切り（分） */
+export const SNAPSHOT_PREFIX = 'snapshot.';
+const SNAPSHOT_FRESH_MIN = 12;
+const SNAPSHOT_STALE_MIN = 60;
 const defaultLog = (code, extra = {}) => { process.stderr.write(`${JSON.stringify({ component: COMPONENT, code, ...extra })}\n`); };
 
 export const CAPABILITIES_TEXT = [
@@ -63,7 +67,8 @@ export const CAPABILITIES_TEXT = [
   'Submitted tasks are stored and later reviewed on a private machine by a human-controlled workflow; nothing is executed here.',
   'Destructive or irreversible operations (deleting data, spending money, deploying, publishing, sending messages to third parties) are never executed automatically.',
   'Anything that needs approval is approved on that machine by the human operator, not through this interface.',
-  'Tools: submit_task (propose a task with a stable idempotency_key), get_task_status (look up your own task by task_ref), list_capabilities.',
+  'Tools: get_status_snapshot (read the latest saved status of the private machine for one business in a single call: no task, no waiting), submit_task (propose a task with a stable idempotency_key), get_task_status (look up your own task by task_ref), list_capabilities.',
+  'For status questions use get_status_snapshot first. It is a saved snapshot refreshed about every 5 minutes, NOT live: always tell the user snapshot_built_at and age_minutes, and say so plainly when freshness is not "fresh".',
   'Do not put secrets, passwords or personal data in params or summary. You can only see tasks submitted with your own key.',
   'If a task comes back with state "rejected" or "failed", read result.code; when result.hint is present it states the params that intent expects. Fix the params and submit again with a NEW idempotency_key.',
   'result.next.retry tells you whether to resubmit: "new_key" once with a new idempotency_key, "later" once after a few minutes, "no" never (a human must act). Report result.next.text as it is.',
@@ -98,6 +103,13 @@ export const TOOLS = Object.freeze([
     title: 'Get task status',
     description: 'Look up the status of a task you submitted, by task_ref. Returns state "unknown" if there is none. On state "rejected" or "failed", result.code is the reason and result.hint (when present) states the expected params. result.next (also on "awaiting_approval") says who acts (requester, human or wait) and whether to resubmit (new_key, later or no).',
     inputSchema: { type: 'object', required: ['task_ref'], properties: { task_ref: { type: 'string' } } },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'get_status_snapshot',
+    title: 'Get the latest status snapshot',
+    description: 'Read-only, answers in one call (no task is created, nothing waits). Returns the latest saved snapshot of the private machine for one business: health levels of the runtime, your own recent tasks, tasks awaiting approval, failures and Hermes results, and recorded project progress when enabled. It is NOT real-time: the machine refreshes it about every 5 minutes. The response has served_at, snapshot_built_at, age_minutes and freshness (fresh, stale, very_stale or missing). Always tell the user when it was built and how old it is; if freshness is not fresh, say the machine may be offline or delayed. You only see data for your own key.',
+    inputSchema: { type: 'object', required: ['business'], properties: { business: { type: 'string', description: 'Lowercase business id your key may use (see list_capabilities).' } } },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
@@ -320,6 +332,7 @@ export function startIntake({ channelKey, channel, sources, stateDir, port = 879
   function submit(source, args, now) {
     const built = buildTaskBody(args);
     if (built.error) return toolError(built.error);
+    if (built.ref.toLowerCase().startsWith(SNAPSHOT_PREFIX)) return toolError('reserved_idempotency_key'); // 状態の写しの予約（2026-12-04）
     if (!intentAllowed(built.intent, srcMap.get(source).intents)) return toolError('intent_not_allowed');
     const allowB = srcMap.get(source).businesses;
     if (allowB && !allowB.includes(built.business)) return toolError('business_not_allowed');
@@ -345,10 +358,33 @@ export function startIntake({ channelKey, channel, sources, stateDir, port = 879
     if (name === 'get_task_status') {
       const ref = args?.task_ref;
       if (typeof ref !== 'string' || !TASK_REF_RE.test(ref)) return toolError('invalid_task_ref');
+      // 写しの参照は get_status_snapshot と同じ（その鍵の business だけ・VPS の時計の鮮度つき）＝business の制限を迂回させない（2026-12-04 監査 1）
+      if (ref.toLowerCase().startsWith(SNAPSHOT_PREFIX)) return toolResult(snapshotOf(source, ref.slice(SNAPSHOT_PREFIX.length), now));
       return toolResult(statusOf(source, ref));
     }
     if (name === 'list_capabilities') return { content: [{ type: 'text', text: capabilitiesText(srcMap.get(source)) }] };
+    if (name === 'get_status_snapshot') return toolResult(snapshotOf(source, args?.business, now));
     return null;
+  }
+
+  /**
+   * 状態の写し（2026-12-04）：Mac が結果の板へ置いた `snapshot.<business>`（channel の鍵の署名を検査済み）を、その鍵（source）の分だけ返す。
+   * 他の source・その鍵に許されない business は読めない（missing と同じ形にしない＝business_not_allowed）。鮮度は VPS の時計で付ける
+   */
+  function snapshotOf(source, business, now) {
+    if (typeof business !== 'string' || !ID_RE.test(business)) return { error: 'invalid_business' };
+    const allowB = srcMap.get(source).businesses;
+    if (allowB && !allowB.includes(business)) return { error: 'business_not_allowed' };
+    const e = st.board.get(`${source}\n${SNAPSHOT_PREFIX}${business}`);
+    const served_at = new Date(now).toISOString();
+    if (!e || e.status.state !== 'succeeded' || e.result?.kind !== 'mac_snapshot') {
+      return { business, freshness: 'missing', served_at, hint: 'No snapshot is available for this business (the machine may be offline or snapshots are not enabled). Use submit_task with intent status.query instead and poll get_task_status.' };
+    }
+    const built = Date.parse(e.result.built_at ?? '');
+    const base = Number.isFinite(built) ? Math.min(built, e.stored_at) : e.stored_at; // Mac の時計が進んでいても新しく見せない
+    const age = Math.max(0, Math.round((now - base) / 60_000));
+    const freshness = age <= SNAPSHOT_FRESH_MIN ? 'fresh' : age <= SNAPSHOT_STALE_MIN ? 'stale' : 'very_stale';
+    return { business, freshness, age_minutes: age, served_at, snapshot_built_at: new Date(base).toISOString(), vps_received_at: new Date(e.stored_at).toISOString(), snapshot: e.result };
   }
 
   /** JSON-RPC の 1 message → response（notification・応答は undefined） */

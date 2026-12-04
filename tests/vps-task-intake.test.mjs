@@ -85,7 +85,7 @@ test('MCP：initialize・notifications/initialized・ping・tools/list・tools/c
     assert.equal(await note.text(), '');
     assert.deepEqual((await rpc(env, BOT_A, 'ping')).json.result, {});
     const list = (await rpc(env, BOT_A, 'tools/list')).json.result.tools;
-    assert.deepEqual(list.map((t) => t.name).sort(), ['get_task_status', 'list_capabilities', 'submit_task']);
+    assert.deepEqual(list.map((t) => t.name).sort(), ['get_status_snapshot', 'get_task_status', 'list_capabilities', 'submit_task']); // 2026-12-04：状態の写し（読むだけ）を足した
     for (const t of list) assert.equal(t.inputSchema.type, 'object');
     const cap = (await rpc(env, BOT_A, 'tools/call', { name: 'list_capabilities', arguments: {} })).json.result;
     assert.match(cap.content[0].text, /proposal/i);

@@ -63,7 +63,8 @@ export async function ingestRecord(raw, { keyFor, now = Date.now(), store, polic
     const parsed = parseEnvelope(record.body);
     if (!parsed.ok) {
       store.audit({ event: 'intake_rejected', code: `envelope_${parsed.code}` }, now);
-      if (policy.config?.sources?.[record.source]?.channels?.includes(record.channel)) store.rejectNotice({ source: record.source, channel: record.channel, idempotency_key: looseKey(record.body), code: `envelope_${parsed.code}`.replace(/[^a-z0-9_]/g, '_').slice(0, 48) }, now);
+      // 予約の key（状態の写し）の拒否は板へ知らせない（写しを上書きしない・2026-12-04）
+      if (parsed.code !== 'reserved_key' && policy.config?.sources?.[record.source]?.channels?.includes(record.channel)) store.rejectNotice({ source: record.source, channel: record.channel, idempotency_key: looseKey(record.body), code: `envelope_${parsed.code}`.replace(/[^a-z0-9_]/g, '_').slice(0, 48) }, now);
       result = { ok: false, code: `envelope_${parsed.code}` };
     } else {
       result = await admit({ source: record.source, channel: record.channel, envelope: parsed.envelope, store, policy, now });
