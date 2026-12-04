@@ -1,0 +1,93 @@
+{
+  "schema": "enexus-device-roles-v1",
+  "updated": "2026-12-04",
+  "$comment": "端末の『論理的な役割』（scripts/device-node.mjs・docs/device-lifecycle.md）。実機（device_id・OS・path・クラウドの接続）は各端末の ~/.enexus/node.json にだけ置き、ここには役割と『その役割だけが 1 台で持つ仕事』（exclusive duties）を書く。上位の正本は Vault『PC共通環境移行キット_正本』（§8-1・§9）と MA-22 ランブック。DR の machineId・role（primary|standby・~/.enexus/dr.config.json）は別物で、この道具は読みも書きもしない（バックアップの対応関係を壊さないため）。",
+  "roles": {
+    "dev-primary": {
+      "label": "主に使う開発 PC（2026-12 時点：自宅ノート PC）",
+      "os": ["win32"],
+      "dr_role": "primary",
+      "exclusive_duties": [],
+      "notes": "DR は dr.config.json の role=primary。Windows の移行キット（pc-env-kit.ps1）が正本の手順"
+    },
+    "dev-standby": {
+      "label": "控えの開発 PC（2026-12 時点：会社 PC）",
+      "os": ["win32"],
+      "dr_role": "standby",
+      "exclusive_duties": [],
+      "notes": "常駐の service は入れない（キット正本 §4-2-1）。容量の基準は実測の前（provisional）"
+    },
+    "dev-additional": {
+      "label": "増やした開発 PC（Windows・Mac を問わない）",
+      "os": ["win32", "darwin", "linux"],
+      "dr_role": null,
+      "exclusive_duties": [],
+      "notes": "DR に入れるかは Human が決める（入れるなら machineId は新しく付け、既存の machineId を写さない）"
+    },
+    "runtime-node": {
+      "label": "24 時間の実行ノード（2026-12 時点：Mac mini）",
+      "os": ["darwin"],
+      "dr_role": null,
+      "exclusive_duties": ["task-hub-cycle", "vps-intake-pull", "hermes-resident", "host-health", "host-health-watchdog", "runtime-backup", "devlog-relay-sender-mac"],
+      "notes": "同じ時に 2 台で動かさない（VPS の依頼の取り込み・結果の返却・Hermes の常駐が二重になる）。Trading Lab の LIVE と同居する間は共有資源（電源・回線・更新・再起動）の変更が Human"
+    }
+  },
+  "duties": {
+    "task-hub-cycle": {
+      "what": "Task Hub の 5 分ごとの cycle（LaunchAgent com.e-nexus.task-hub）",
+      "probe": { "darwin_launchd_label": "com.e-nexus.task-hub" },
+      "stop_on_old": "[Human] 旧ノードで launchctl bootout gui/$(id -u)/com.e-nexus.task-hub（docs/task-hub.md の戻し方）",
+      "start_on_new": "[Human] 新ノードで deploy/macos/connect-task-hub.sh（config・Keychain の channel 鍵を入れてから）",
+      "verify": "node scripts/task-hub-cycle.mjs の 1 回分が ok・mac-runtime-state/task-hub/cycle-last.json",
+      "double_run_hazard": "2 台が同じ VPS の queue を取り込むと、同じ依頼が 2 台で実行される（VPS は取り込み先を区別しない）"
+    },
+    "vps-intake-pull": {
+      "what": "VPS の受け口からの取り込みと状態の返却（channel 鍵 Keychain E-NEXUS/edl/task-intake-<channel>・URL は task-intake-url）",
+      "probe": { "darwin_launchd_label": "com.e-nexus.task-hub" },
+      "stop_on_old": "[Human] 旧ノードの cycle を止めた後、旧ノードの Keychain から channel 鍵を消す（keychain-edl.sh delete）",
+      "start_on_new": "[Human] 新ノードの Keychain へ channel 鍵を入れる（値は VPS の env と同じ・画面に出さない）",
+      "verify": "node scripts/task-intake-sync.mjs の pull が ok",
+      "double_run_hazard": "旧ノードに鍵が残ると、止めたはずの cycle を誰かが動かした時に二重に取り込む"
+    },
+    "hermes-resident": {
+      "what": "Hermes の常駐（専用ユーザー・LaunchDaemon・docs/hermes-work.md）",
+      "probe": { "darwin_launchdaemon_plist": "com.e-nexus.hermes.plist" },
+      "stop_on_old": "[Human・sudo] 旧ノードで LaunchDaemon を bootout（Hermes の data は消さない）",
+      "start_on_new": "[Human・sudo] 新ノードで scripts/hermes-service.mjs の生成物の README の順（ユーザー作成・固定設定・導入・登録）",
+      "verify": "bash deploy/macos/hermes-read-check.sh・node scripts/hermes-work.mjs status",
+      "double_run_hazard": "2 台の Hermes が同じ API 鍵で動くと費用の上限を 2 台で分け合い、cron が二重に走る"
+    },
+    "host-health": {
+      "what": "ホストの見張り（LaunchAgent・Discord 通知）",
+      "probe": { "darwin_launchd_label": "com.e-nexus.host-health" },
+      "stop_on_old": "[Human] 旧ノードで bootout",
+      "start_on_new": "[Human] scripts/scheduled-job-service.mjs --job host-health の生成物を登録",
+      "verify": "node scripts/runtime-ops.mjs acceptance",
+      "double_run_hazard": "同じ webhook へ 2 台が通知する（見分けが付かない）"
+    },
+    "host-health-watchdog": {
+      "what": "host-health の見張りの見張り",
+      "probe": { "darwin_launchd_label": "com.e-nexus.host-health-watchdog" },
+      "stop_on_old": "[Human] 旧ノードで bootout",
+      "start_on_new": "[Human] host-health と同じ生成器",
+      "verify": "node scripts/runtime-ops.mjs acceptance",
+      "double_run_hazard": "heartbeat が 2 台から来て、片方が止まっても気付けない"
+    },
+    "runtime-backup": {
+      "what": "Mac の暗号化バックアップ（scripts/backup-run.mjs → GitHub の Private repo）",
+      "probe": { "darwin_launchd_label": "com.e-nexus.runtime-backup" },
+      "stop_on_old": "[Human] 旧ノードで bootout（最後の 1 回を取ってから）",
+      "start_on_new": "[Human] deploy/macos/connect-backup.sh",
+      "verify": "node scripts/backup-inventory.mjs・backup-drill.mjs",
+      "double_run_hazard": "2 台が同じ backup repo へ別の中身を積む（どちらが正か分からなくなる）"
+    },
+    "devlog-relay-sender-mac": {
+      "what": "Mac の devlog relay の送り手（~/.enexus/devlog-relay.json の machine）",
+      "probe": {},
+      "stop_on_old": "旧ノードの outbox を空にしてから（未送信 0）",
+      "start_on_new": "[Human] 新ノードで relay の clone と sender 設定（machine 名は新しく付ける）",
+      "verify": "node kit/devlog-relay-sender.mjs status --fetch",
+      "double_run_hazard": "同じ machine 名を 2 台で使うと relay_id の出所が分からなくなる"
+    }
+  }
+}

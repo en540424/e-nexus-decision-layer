@@ -1,6 +1,8 @@
 #!/bin/bash
 # VPS の 1 回の保守（2026-11-11・MA-24）。**Mac の connect-from-mac.sh が ssh で呼ぶ**（root。Human が ssh を始める）。単独でも動く。
-#   bash vps-apply.sh [--heartbeat] [--intake] [--source <id> --intents <a.b,c.d> [--businesses <b1,b2>]] [--handoff-dir <dir>] [--handoff-owner <user>]
+#   bash vps-apply.sh [--heartbeat] [--intake] [--source <id> --intents <a.b,c.d> [--businesses <b1,b2>]] [--remove-source <id>] [--handoff-dir <dir>] [--handoff-owner <user>]
+#   --remove-source  使わなくなった bot の source を外す（2026-12-04・Grok Bot の解約）。鍵の hash を sources から消して受け口を再起動＝その鍵は 401。
+#                無ければ何もしない。--source と同じ id は不可（足して外すことはしない）
 #   --businesses その bot が出せる business（2026-11-13・Mac の config と 2 重）。登録済みの bot は intents・businesses だけ替える（鍵は作り直さない）。
 #                省くと今の businesses のまま（制限を黙って外さない）。外す時だけ --businesses all
 #
@@ -18,7 +20,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 SRC="$(cd "$HERE/../.." && pwd)"
 [ "$(id -u)" = 0 ] || { echo "NG root で実行してください" >&2; exit 2; }
 
-do_hb=0; do_intake=0; source_id=; intents=; businesses=; handoff_dir=; handoff_owner="${SUDO_USER:-root}"
+do_hb=0; do_intake=0; source_id=; intents=; businesses=; remove_id=; handoff_dir=; handoff_owner="${SUDO_USER:-root}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --heartbeat) do_hb=1; shift ;;
@@ -26,6 +28,7 @@ while [ $# -gt 0 ]; do
     --source) source_id="${2:-}"; shift 2 ;;
     --intents) intents="${2:-}"; shift 2 ;;
     --businesses) businesses="${2:-}"; shift 2 ;;
+    --remove-source) remove_id="${2:-}"; shift 2 ;;
     --handoff-dir) handoff_dir="${2:-}"; shift 2 ;;
     --handoff-owner) handoff_owner="${2:-}"; shift 2 ;;
     *) echo "NG 知らない引数：$1" >&2; exit 2 ;;
@@ -33,6 +36,8 @@ while [ $# -gt 0 ]; do
 done
 [ -z "$source_id" ] || [[ "$source_id" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || { echo "NG --source の形" >&2; exit 2; }
 [ -z "$source_id" ] || [ -n "$intents" ] || { echo "NG --source には --intents が要ります（無いと VPS 側で全部の intent を通す）" >&2; exit 2; }
+[ -z "$remove_id" ] || [[ "$remove_id" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || { echo "NG --remove-source の形" >&2; exit 2; }
+[ -z "$remove_id" ] || [ "$remove_id" != "$source_id" ] || { echo "NG --source と --remove-source が同じ" >&2; exit 2; }
 [ -z "$intents" ] || [[ "$intents" =~ ^[a-z0-9][a-z0-9.*-]*(,[a-z0-9][a-z0-9.*-]*){0,30}$ ]] || { echo "NG --intents の形" >&2; exit 2; }
 [ -z "$businesses" ] || [ "$businesses" = all ] || [[ "$businesses" =~ ^[a-z0-9][a-z0-9-]{0,62}(,[a-z0-9][a-z0-9-]{0,62}){0,19}$ ]] || { echo "NG --businesses の形" >&2; exit 2; }
 id "$handoff_owner" >/dev/null 2>&1 || { echo "NG --handoff-owner の user が無い" >&2; exit 2; }
@@ -126,11 +131,21 @@ if [ -n "$source_id" ]; then
   fi
 fi
 
+if [ -n "$remove_id" ]; then
+  SOURCES_FILE=/etc/e-nexus/task-intake-sources.json
+  [ -f "$SOURCES_FILE" ] || { echo "NG remove-source：受け口が入っていない" >&2; exit 1; }
+  if /usr/bin/node -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.exit(Object.hasOwn(j,process.argv[2])?0:1)' "$SOURCES_FILE" "$remove_id"; then
+    bash "$SRC/deploy/vps-task-intake/install.sh" remove-source "$remove_id" | sed 's/^/OK remove-source：/'
+  else
+    echo "OK remove-source：$remove_id は登録されていない（何もしていない）"
+  fi
+fi
+
 AFTER="$(pids)"; AFTER_C="$(containers)"
 [ "$BEFORE" = "$AFTER" ] || { echo "NG 既存の service の PID が変わりました：$BEFORE → $AFTER" >&2; exit 1; }
 [ "$BEFORE_C" = "$AFTER_C" ] || { echo "NG container の一覧が変わりました" >&2; exit 1; }
 echo "OK 既存の service と container は変わっていません"
-if [ "$do_intake" = 1 ] || [ -n "$source_id" ]; then
+if [ "$do_intake" = 1 ] || [ -n "$source_id" ] || [ -n "$remove_id" ]; then
   port="$(sed -n 's/^TASK_INTAKE_PORT=//p' /etc/e-nexus/task-intake.env)"
   c1="$(curl -s -o /dev/null -m 5 -w '%{http_code}' -X POST "http://127.0.0.1:$port/mcp" || true)"
   c2="$(curl -s -o /dev/null -m 5 -w '%{http_code}' "http://127.0.0.1:$port/" || true)"

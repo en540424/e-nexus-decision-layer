@@ -1,0 +1,39 @@
+{
+  "schema": "enexus-storage-policy-v1",
+  "updated": "2026-12-04",
+  "$comment": "全 PC 共通の容量管理と作業終了時の整理（scripts/storage-guard.mjs・docs/storage-operations.md）。上位の正本は Vault『作業ファイル保存・終了時整理_正本』（§5-2・共通ルール 5〜7・Drive 運用の節）。この file は正本のルールを機械が守れる形にしただけで、正本と食い違ったら正本を正とする。端末固有の値（path・machineId・アカウント）はここに書かない（端末の ~/.enexus/node.json）。数値の根拠：dev-* は正本 §5-2『50 GiB を下回ったら原因を調べる。35 GiB を下回りそうなら大容量の作業を始めない』、runtime-node は Trading Lab LIVE の VM が同じ disk にあり host-health が 50 GiB で warn するため、新しい大きな作業はその手前（50）で止める。会社 PC（dev-standby）は実測の前なので dev と同じ値を仮に置く（provisional）。",
+  "thresholds": {
+    "default": { "warn_gib": 50, "block_gib": 35, "large_job_margin_gib": 5, "provisional": false },
+    "dev-primary": { "warn_gib": 50, "block_gib": 35, "large_job_margin_gib": 5, "provisional": false },
+    "dev-standby": { "warn_gib": 50, "block_gib": 35, "large_job_margin_gib": 5, "provisional": true },
+    "dev-additional": { "warn_gib": 50, "block_gib": 35, "large_job_margin_gib": 5, "provisional": true },
+    "runtime-node": { "warn_gib": 80, "block_gib": 50, "large_job_margin_gib": 5, "provisional": false }
+  },
+  "destinations": {
+    "$comment": "保存先の固定ルール（正本『保存先の役割』2026-11-27 Human 方針・2026-12-01 Drive 運用・2026-12-04 Human 決定）。primary＝正式な保存先、secondary＝独立した副保管。どれにも当たらない・混ざった物は rules では決めない（decision_type の判定か Human）。T7 は接続・用途の変更が Human 承認の前なので、どの区分の保存先にもしない。",
+    "ai-image": { "primary": "google-drive", "secondary": "dropbox", "path_hint": "AI-Media-Assets/<参照素材管理_正本 §2 の区分>" },
+    "ai-video": { "primary": "google-drive", "secondary": "dropbox", "path_hint": "AI-Media-Assets/<区分>" },
+    "ai-audio": { "primary": "google-drive", "secondary": "dropbox", "path_hint": "AI-Media-Assets/<区分>" },
+    "ai-3d": { "primary": "google-drive", "secondary": "dropbox", "path_hint": "AI-Media-Assets/<区分>" },
+    "purchased-asset": { "primary": "google-drive", "secondary": "dropbox", "path_hint": "AI-Media-Assets/09_購入素材" },
+    "finished-deliverable": { "primary": "google-drive", "secondary": "dropbox", "path_hint": "AI-Media-Assets/<区分>" },
+    "closed-project-archive": { "primary": "google-drive", "secondary": "dropbox", "path_hint": "AI-Media-Assets/<区分>" },
+    "business-document": { "primary": "dropbox", "secondary": null, "path_hint": "業務の既存の folder（Google Drive へ一括で移さない）" },
+    "code": { "primary": "github", "secondary": null, "path_hint": "各 repo（commit・push）" },
+    "spec-decision-devlog": { "primary": "vault", "secondary": null, "path_hint": "EN-Knowledge-Vault（Mac は devlog relay で Windows へ）" },
+    "work-in-progress": { "primary": "local", "secondary": null, "path_hint": "作業中・実行に要る物だけ。終わったら上の区分へ" }
+  },
+  "cleanup": {
+    "$comment": "自動で片づけてよいのは、その session が作り・用途と再生成の方法が分かり・他が参照せず・保全が要らない／確認済みの物だけ（正本 共通ルール 5・6）。下の auto_kinds 以外は候補として報告し Human を待つ。古い・大きい・Git の管理外というだけでは消さない。",
+    "auto_kinds": ["scratch", "test-output", "build-output", "render-intermediate", "download-cache", "log-tmp"],
+    "needs_preserve_confirmed_kinds": ["local-copy"],
+    "never_auto_kinds": ["dependency-install", "git-worktree", "virtualenv", "app-data", "original", "adopted-asset", "unknown"],
+    "never_touch_segments": [".git", "node_modules", ".venv", "venv", "AI-Media-Assets", "OpenMontage", "E-NEXUS-DR", ".dropbox.cache", "DriveFS", "CloudStorage", "Parallels", "Library", "AppData", "System Volume Information", "$Recycle.Bin"],
+    "never_touch_names": ["pagefile.sys", "swapfile.sys", "hiberfil.sys", "sleepimage", "state.json", "dr.config.json", "node.json"],
+    "never_touch_prefixes": ["/private/var/vm", "/System", "/usr", "/bin", "/sbin", "/Library", "/Applications", "C:\\Windows", "C:\\Program Files", "C:\\ProgramData"],
+    "keep_if_modified_after_heartbeat": true,
+    "stale_after_minutes": 1440,
+    "recent_keep_minutes": 180,
+    "size_walk_max_entries": 200000
+  }
+}

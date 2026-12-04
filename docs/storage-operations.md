@@ -1,0 +1,83 @@
+# 全 PC 共通の容量管理と作業終了時の整理（2026-12-04）
+
+上位の正本は Vault『作業ファイル保存・終了時整理_正本』（§5-2・共通ルール 5〜7・Google Drive 運用の節）と『バックアップ・復旧設計_正本』。
+この文書は、正本のルールを**どの PC でも同じ道具で守る**ための使い方。正本と食い違ったら正本を正とする。
+
+道具：`scripts/storage-guard.mjs`（作業の台帳・大きな作業の受け付け・終了時の片づけ）、`scripts/device-node.mjs`（端末の登録・診断。`docs/device-lifecycle.md`）。
+規則：`policies/storage/storage-policy.json`（基準値・保存先・片づけてよい種類・触らない場所）。端末の実機の値は `~/.enexus/node.json`（Git の外）。
+依存ゼロの Node（20 以上）で、Windows・macOS で同じコード。重い全ディスクの走査はしない（見るのは自分の scratch と登録した path だけ）。
+
+## 1. 何を自動で片づけ、何を残すか
+
+自動で消すのは、次を全部満たす物だけ（正本 共通ルール 5・6）。
+
+1. その session が作った（自分の scratch `<scratch_root>/<sid>/` の中か、自分が登録した物）
+2. 種類が `auto_kinds`（scratch・test-output・build-output・render-intermediate・download-cache・log-tmp）で、scratch 以外は作り直し方（`--regenerate`）が書いてある
+3. 他の session の scratch・登録・使用中の印（`use`）と重ならない
+4. 保全の予定（`preserve add`）が未確認でない。`local-copy` は保全の確認（`preserve confirm`）の後だけ。`--local-required` は確認の後も残す
+5. 端末の守る場所（`protected_roots`・クラウドの local の場所）と policy の触らない場所（`.git`・`node_modules`・`.venv`・`AI-Media-Assets`・`OpenMontage`・`E-NEXUS-DR`・`.dropbox.cache`・`DriveFS`・`CloudStorage`・`Parallels`・`Library`・`AppData`・ページファイル・swap・hibernation・system の folder）に当たらない
+6. 作業の範囲（その repo・端末の `work_roots`・scratch_root）の中
+
+それ以外（`dependency-install`・`git-worktree`・`virtualenv`・`app-data`・`original`・`adopted-asset`・範囲の外・保全の未確認）は**消さずに「Human の判断」へ並べる**。古い・大きい・Git の管理外というだけでは消さない。
+
+消す時の守り（2026-12-04 の独立監査で範囲の外れを 10 件再現 → 作り直し、回帰の試験つき）：
+- 登録の時と消す時で実の path（realpath）が違う物（途中の folder が後から symlink になった等）は消さない。scratch が symlink・file なら session を始めない
+- repo（全部の session の repo）・作業の範囲の根・scratch_root・state_root・home と同じか、それを含む物は登録も削除もしない。直下に `.git` がある folder（repo・worktree・submodule）は中へ降りて分けず丸ごと残す
+- folder の中に触らない物（`.git`・`node_modules`・設定 file 等）・守る物・最近の物があれば、丸ごと消さずに中へ降りて分ける
+- 自分の never_auto・未確認の local-copy・使用中の印、他の session（終わった session が残した物を含む）の物は守る
+- path の比較は macOS・Windows では大文字小文字を区別しない。`..cache` のような名前を外と取り違えない
+- 計画は lock の外で作り、1 件ずつ lock の中で守る物を読み直し・実の path と種類が計画の時と同じかを確かめ、同じ folder の中で名前を替えて（`.sg-trash-<sid>-…`）から消す。途中で落ちても次の `finish` が trash を片づける
+- 名前を替えた後に中身をもう一度見て、計画の後に書かれた守る物・新しい物があれば元へ戻す。別の volume の入口（mount point）は消さない
+- symlink は link だけを消し、先の実体は触らない
+- `--dry-run` は消す直前の確かめをしないので、実際より多く「消す予定」と出ることがある（実際の回は確かめて残す）
+- 残る限界：台帳の session は消さずに溜まる（終わった session の残した物を守り続けるため）。数が増えて finish が遅くなったら、古い finished の記録の整理を足す。Windows の junction・FAT／exFAT（ino が不安定）は実機で未試験
+
+## 2. 作業の流れ（Claude Code・手作業とも）
+
+| いつ | どうする |
+|---|---|
+| 開始 | Claude Code の SessionStart hook が `start` を呼ぶ（その端末で有効にした repo だけ・§5）。手作業なら `node scripts/storage-guard.mjs start --label <作業名>` |
+| 一時出力 | 表示された scratch に置く。repo の中に出す物は `register --kind test-output --regenerate "npm test"` 等で分類を先に登録 |
+| 他の作業の物を読む | `use --path <abs>`（印の間、他の session はそこを片づけない） |
+| 大きな作業の前 | `admit --gib <見込み>`：空き − 並列の予約 − 今回 − 余裕 5 GiB が block（35／runtime-node は 50）を下回るなら始めない（exit 1） |
+| 成果物 | `preserve add --dest <区分>` → 保存・照合の後 `preserve confirm --method <rclone-check|git-pushed|relay-sent|size-hash-match|cloud-client-synced|manual-human> --evidence "<短い根拠>"` |
+| 終了 | `finish --session <sid> --as <sid>`（先に `--dry-run` で計画を見てよい）。報告に空きの前後・消した物・残した理由・Human の判断・保全・git の未 commit／未 push が出る |
+| 途中で終わった（PC の停止・ログアウト） | SessionEnd は「終わった印」だけで何も消さない（空の session だけは空の scratch を消して終了）。SessionEnd が来ないまま 24 時間 heartbeat が無い session が stale（作業中は UserPromptSubmit の hook が heartbeat を進める）。次の session の開始時に件数が出る。`finish --session <sid> --recover --dry-run` → `--recover`。最後の heartbeat の後・最近 3 時間に変わった物は残す |
+| 終了処理の失敗 | 消せなかった物は `finishing` のまま残り、同じ `finish` をもう一度呼ぶと、最初の回の条件（recover か・名乗り）のまま続きから（消した物は absent になる＝冪等）。finishing の sid では start・登録はできない |
+
+## 3. 保存先の固定ルール（`classify --kind <区分>`）
+
+| 区分 | 正式 | 副保管 |
+|---|---|---|
+| ai-image・ai-video・ai-audio・ai-3d・purchased-asset・finished-deliverable・closed-project-archive | Google Drive（ストリーミング） | Dropbox（独立した副保管） |
+| business-document | Dropbox（Google Drive へ一括で移さない） | — |
+| code | GitHub | — |
+| spec-decision-devlog | EN-Knowledge-Vault（Mac は devlog relay） | — |
+| work-in-progress | PC ローカル（終わったら上の区分へ） | — |
+
+固定ルールに無い・混ざった物は `classify` が決めない（exit 1）。Decision Layer に保存先の decision_type は**作っていない**：区分が決まれば保存先は表で決まり、決まらないのは「何の物か」が曖昧な時で、それは Human が見る（executor-route の Rules First と同じ考え）。Jev を足すのは、実測で曖昧な物が多いと分かってからにする（`docs/platform-integration-2026-12.md` の残り）。
+T7 はどの区分の保存先にもしない（接続・用途の変更が Human 承認の前）。同期（Drive・Dropbox）はバックアップではない（正本 §3）。
+
+## 4. 端末ごとの基準（`policies/storage/storage-policy.json` thresholds）
+
+| 役割 | warn（原因を調べる） | block（大きな作業を始めない） | 根拠 |
+|---|---|---|---|
+| dev-primary（自宅ノート） | 50 GiB | 35 GiB | 正本 §5-2 |
+| dev-standby（会社 PC） | 50 | 35 | **仮**（実測の前。会社 PC で `device-node doctor` と `storage-guard status` を回してから決める） |
+| dev-additional（増やした PC） | 50 | 35 | 仮 |
+| runtime-node（Mac mini） | 80 | 50 | Trading Lab LIVE の VM が同じ disk。host-health が 50 GiB で warn するので、新しい大きな作業はその手前で止める |
+
+Windows の Project Guard の SessionStart の 1 行（20／10 GB）は「今すぐ危ない」の目安で、この表は「作業を始めてよいか」の基準（役割が違うので両方残す）。
+Google Drive のストリーミングのキャッシュ（Windows は DriveFS）は `protected_roots` か policy の `DriveFS` で守り、消さない。容量に入れて見るのは Project Guard／既存の調査の道具（正本 §5-2）。
+
+## 5. Claude Code への組み込み
+
+- **Mac（runtime-node）**：decision-layer の `.claude/settings.local.json`（Git の外）に SessionStart（startup・resume・clear・compact）・UserPromptSubmit（heartbeat）・SessionEnd の hook を入れた（2026-12-04）。`hook` は設定（node.json）が無い端末では何もせず、何があっても exit 0。user 範囲（`~/.claude`）には入れない（Trading Lab の Claude Code が同じ OS ユーザー）。
+- **Windows**：正式の SessionStart は Vault の Project Guard（`enexus-project-guard.mjs session-start`）。そこから `node <decision-layer>/scripts/storage-guard.mjs hook session-start` を 1 行呼ぶ案を relay で送る（Vault の変更は Windows の Claude Code）。採用までは各 PC で `device-node init` → 手作業の `start`／`finish` で同じ規則が使える。
+
+## 6. しないこと
+
+- 実機での危険な削除の試験（試験は `tests/storage-guard-20261204.test.mjs` の模擬データだけ）
+- DR（`dr.config.json`・machineId・onlineOnly・`/FFT`）・Project Guard・Map の変更（Windows の正本の道具）
+- `C:\AI-Media-Assets`・OpenMontage の資産・課金台帳・既存の絶対パスの移動や削除
+- ページファイル・macOS の仮想メモリ・system のキャッシュ・アプリの内部 DB・作業中の file の削除

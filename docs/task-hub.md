@@ -7,7 +7,7 @@
 
 | 役 | 役割 | Task Hub との関係 |
 |---|---|---|
-| Grok Bot | 受付。人の言葉を依頼（envelope）にして VPS の受け口へ出す | 依頼元（source）。署名はしない（Bearer だけ）。封を作るのは受け口 |
+| Claude Duet（2026-12-04〜・旧 Grok Bot） | 受付。人の言葉を依頼にして、Claude の custom connector（remote MCP）で VPS の受け口へ出す（docs/claude-duet.md） | 依頼元（source）。署名はしない（bot 鍵を Bearer か x-api-key で出すだけ）。封を作るのは受け口 |
 | Hermes | 実行の主体（未接続） | `hermes.task` の宛先。inbox のフォルダが無い間は休眠 |
 | Claude Code | 開発・運用 | この部品を作り・直し・結果を読む。承認はしない |
 | Decision Layer | 分類 | Gateway の `executor-route` で「無人で走らせてよい候補か」を読む。**承認しない**（`policies/safety/human-only.json` は無変更） |

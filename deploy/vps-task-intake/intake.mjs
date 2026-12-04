@@ -9,7 +9,8 @@
  *        businesses を省く・keep＝今のまま（指定の無い再実行で制限を外さない＝監査 F5）、all＝制限を外す（明示した時だけ）
  *   node intake.mjs --remove-source <id>
  *
- * 役割は「預かる」ことだけ。Grok Bot 等（MCP の client）は Bearer 鍵で認証し、submit_task で依頼を置き、get_task_status で結果を見る。
+ * 役割は「預かる」ことだけ。MCP の client（Claude Duet が使う Claude の custom connector 等・2026-12-04。旧 Grok Bot は 2026-12 に解約）は bot 鍵で認証し
+ * （Authorization: Bearer か、Authorization が無い時の x-api-key）、submit_task で依頼を置き、get_task_status で結果を見る。
  * VPS は params／summary を解釈も実行もしない。置かれた依頼は channel の鍵で封をして（source は認証できた鍵から決める＝本文の自己申告ではない）queue に溜め、
  * Mac が outbound で /pull して検証・処理し、/status で署名付きの結果を返す。Mac へ入ってくる口はない。
  * 認証できない要求は全部 404（/mcp の Bearer 違いは 401）で接続も閉じる。鍵・本文・params・summary はどこにも記録しない（journal はコードだけ）。
@@ -137,6 +138,20 @@ export function authenticate(header, sources) {
     if (timingSafeEqual(digest, cfg.hash) && m) found = id;
   }
   return found;
+}
+
+/**
+ * request の header から source を決める（2026-12-04・Claude Duet）。
+ * Authorization があれば Bearer だけを見る（形が違えば 401。x-api-key へ落ちない＝どちらで認証したかを曖昧にしない）。
+ * Authorization が無い時だけ x-api-key を同じ鍵として見る：Claude の custom connector（remote MCP）は固定の request header で鍵を送れ、
+ * x-api-key はその標準の名前の 1 つ（公式 docs）。鍵・hash・比べ方は Bearer と同じ（強さは変わらない）。
+ */
+export function authenticateRequest(headers, sources) {
+  const auth = headers?.authorization;
+  if (typeof auth === 'string') return authenticate(auth, sources);
+  const k = headers?.['x-api-key'];
+  if (typeof k !== 'string' || !/^[^\s]{1,512}$/.test(k)) return authenticate('', sources);
+  return authenticate(`Bearer ${k}`, sources);
 }
 
 /** intent が source の許可に入るか。許可が無ければ全部可。`a.b.*` は前方一致 */
@@ -395,7 +410,7 @@ export function startIntake({ channelKey, channel, sources, stateDir, port = 879
 
     if (url.pathname === '/mcp') {
       if (req.method !== 'POST') { res.writeHead(405, { allow: 'POST', connection: 'close' }).end(() => req.destroy()); return undefined; }
-      const source = authenticate(req.headers.authorization, srcMap);
+      const source = authenticateRequest(req.headers, srcMap);
       if (source === null) { res.writeHead(401, { 'www-authenticate': 'Bearer', 'content-type': 'text/plain', connection: 'close' }).end('unauthorized', () => req.destroy()); return undefined; }
       let raw;
       try { raw = await readBody(req, L.mcp_body_bytes); } catch (err) { return err instanceof BodyError && err.message === 'too_large' ? tooLarge() : deny(); }
@@ -580,7 +595,7 @@ if (isMain) {
           closeSync(fd);
           console.log(`source=${arg1}\nBearer key: written to the handoff file (not shown)`);
         } else {
-          console.log(`source=${arg1}\nBearer key（この画面にだけ出ます。Grok Bot の MCP 設定へ貼り、控えは残さない）：\n${key}`);
+          console.log(`source=${arg1}\nBearer key（この画面にだけ出ます。MCP client の設定（Claude の custom connector の request header 等）へ貼り、控えは残さない）：\n${key}`);
         }
       } else {
         console.log(removeSource(file, arg1) ? `removed=${arg1}` : 'not_found');

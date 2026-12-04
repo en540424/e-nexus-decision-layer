@@ -1,5 +1,7 @@
 # Grok Bot（EN司令塔）から Task Hub を使う（2026-11-13・MA-24）
 
+> **退役（2026-12-04 Human 決定）**：Grok Bot は解約済みで今後使わない。後継は Claude Duet（`docs/claude-duet.md`）。この文書は記録として残す（受け口・Task Hub の仕組みはそのまま Duet が使う。Grok 専用の物の外し方は claude-duet.md §7）。
+
 EN司令塔は受付・整理・依頼・進捗確認・報告の窓口。実行の判断（権限・承認・監査）は Mac の Task Hub と Decision Layer、承認は Mac の端末の Human、実務の AI 処理は Hermes、開発は Claude Code。**新しい司令塔の Bot は作らない。MCP の登録は作り直さない**（登録済み・2026-11-13 に往復の検収済み）。
 
 接続：Remote MCP（VPS の受け口・Bearer）。道具は `submit_task`・`get_task_status`・`list_capabilities` の 3 つ。依頼はすべて「提案」で、VPS では何も実行しない。Mac が 5 分ごとに取り、分類・承認・実行して結果の板へ返す。
