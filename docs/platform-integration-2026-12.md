@@ -29,7 +29,7 @@ Vault の正本・開発ログへの反映は Mac から書けないので devlo
 | 0 | 現状の監査 | **完了** | §3 の分類。Vault origin と一致（未取り込み 0）。decision-layer の test 基準 1104 件（pass 1099・skip 5・fail 0） |
 | 1 | 全 PC 共通の容量管理・終了時の整理 | **Mac で実装・実機稼働**／Windows は未導入 | `scripts/storage-guard.mjs`・`policies/storage/storage-policy.json`・`docs/storage-operations.md`。Mac の decision-layer の Claude Code に SessionStart・UserPromptSubmit（heartbeat）・SessionEnd の hook（local 設定）。独立監査 2 回（1 回目で削除の範囲の外れ 10 件・2 回目で 1 件を再現 → 作り直し・全部を回帰の試験に）。模擬の試験 29 件。残り：Windows 2 台への導入（台帳 `storage-guard-windows`）・会社 PC の実測（`office-pc-storage-baseline`）・Project Guard からの呼び出し（Vault の判断） |
 | 2 | PC の交換・新規導入 | **道具と手順を実装・Mac を登録**／Windows は未登録 | `scripts/device-node.mjs`・`policies/storage/device-roles.json`・`docs/device-lifecycle.md`。Mac mini＝runtime-node（doctor FAIL 0・1 台だけの仕事 6 つが稼働）。4 台の模擬（自宅・会社・Mac・4 台目）と Mac の交換の模擬は試験で通過 |
-| 3 | Claude Duet の受付 | **接続の準備は完了・未接続**（2026-12-04 午後：3 段の手順・config 案 2 つ・通しの試験・x-api-key の形の入口の検収の道具。VPS は稼働中で入口の検収 9／9、x-api-key の新しい版は未導入、duet の鍵は未作成） | `docs/claude-duet.md` §3〜§4。受け口が x-api-key も受ける・`--remove-source`・config 案 `config.DUET-ADD.PROPOSAL.json`（段 1・Grok は残す）と `config.DUET-ONLY.PROPOSAL.json`（段 3）・未適用。試験：受け口 3 件・通し 5 件。**Duet が custom connector を使えるかは公式に明記が無い**＝Human の往復の検収まで「接続済み」と言わない（台帳 `duet-intake-connect`・`duet-intake-roundtrip`） |
+| 3 | Claude Duet の受付 | **段 1 完了・未接続**（2026-12-04：VPS に x-api-key を受ける受け口と duet-commander の鍵〔x-api-key の形の入口の検収 12／12〕、Mac の config に duet-commander〔06:48Z 適用・次の cycle ok〕。Grok は並べて残す。残りは段 2＝Claude の connector の登録と往復の検収・段 3＝Grok を外す） | `docs/claude-duet.md` §3〜§4。受け口が x-api-key も受ける・`--remove-source`・config 案 `config.DUET-ADD.PROPOSAL.json`（段 1・Grok は残す）と `config.DUET-ONLY.PROPOSAL.json`（段 3）・未適用。試験：受け口 3 件・通し 5 件。**Duet が custom connector を使えるかは公式に明記が無い**＝Human の往復の検収まで「接続済み」と言わない（台帳 `duet-intake-connect`・`duet-intake-roundtrip`） |
 | 4 | Hermes・Claude Code の実行の統合 | **既存のまま維持と決定**（コードの変更なし） | §5。Hermes は `hermes.task`（毎回 Human の承認・有料）だけ、定型の見張りは host-health 等の決まった program、Claude Code を Duet から無人で起動する経路は作らない。executor-route の rules（Hermes を無人の推奨先にしない）は変えない |
 | 5 | 3 台・クラウドの統合の検収 | **Mac だけ実機**・ほかは模擬 | Mac：doctor・storage-guard の start／admit／dry-run finish・hook の見本の入力。自宅・会社 PC・Google Drive・Dropbox の実機の検収は Windows 側（Vault の 12-01〜02 の記録：Drive 93,833 file 照合済み・Dropbox 副保管 308／308・DR の onlineOnly 本番適用＝再実装しない） |
 | 6 | 正本・運用への統合 | **relay で提案**（Vault は Windows が反映） | relay の封に、Vault 正本への追記の案（作業ファイル保存・終了時整理 §5-2 に storage-guard、移行キット §8 に device-node、Task Hub 系に Duet・Grok 退役）を入れる |
@@ -47,7 +47,7 @@ Vault の正本・開発ログへの反映は Mac から書けないので devlo
 
 ## 4. 次の順（依存の順）
 
-1. （Human）`duet-intake-connect`（段 1）→ Claude Code が x-api-key の形で入口を確かめ、「duet-intake を適用」で config に duet を足す → `duet-intake-roundtrip`（段 2）→ 通ったら Phase 3 を「接続済み」に → 別の承認で `grok-intake-retire`（段 3）
+1. （Human）段 1 は完了（2026-12-04）。次は `duet-intake-roundtrip`（段 2：`docs/claude-duet.md` §4 段 2 の画面の表のとおり connector を登録 → Claude のチャット → Duet の画面）→ 通ったら Claude Code が Mac の store で確かめて Phase 3 を「接続済み」に → 別の承認で `grok-intake-retire`（段 3）
 2. （Windows の Claude Code）relay の提案を Vault へ。各 PC で `device-node init` → `doctor` → `storage-guard status` の結果を relay で返す（Phase 1・2・5 の Windows の分）
 3. （Claude Code・Mac）Windows の結果で会社 PC の基準を決める（`storage-policy.json` の provisional を外す）
 4. （Human）T7 の位置づけ（`t7-scope`）→ 決まったら T7 の手順（容量・file system・既存のデータ・運用中の job を読むだけで確かめてから）

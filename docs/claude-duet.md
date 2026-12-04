@@ -36,7 +36,8 @@ Duet に許す intent は Grok と同じ範囲（Human が広げない限り）�
 
 | 物 | 状態（2026-12-04 15 時 JST ごろ） |
 |---|---|
-| VPS の受け口（Cloudflare の hostname → VPS） | **稼働中**（Grok 用に入れた版）。入口の検収 `task-intake-edge-check`（読むだけ・鍵なし）9／9 合格。**x-api-key を受ける新しい版はまだ VPS に入っていない**（段 1 で入る） |
+| 段 1（2026-12-04 完了） | VPS：x-api-key を受ける受け口・`duet-commander` の鍵（Keychain に present）。入口の検収 x-api-key の形 12／12（05:30Z）。Mac：config に `duet-commander`（06:48Z・前の config は `config.before-duet-20261204T0648.json`）・次の cycle ok。`grok-commander` と Grok の鍵はそのまま。1 回目の実行の「000」は再起動直後の確認の誤った NG で、vps-apply.sh を直した（4fcd09c） |
+| VPS の受け口（Cloudflare の hostname → VPS） | 稼働中 |
 | `intake.mjs` の x-api-key | 実装済み・commit 6f06647。Authorization が無い時だけ `x-api-key` を同じ bot 鍵として受ける（Authorization があれば Bearer だけ・形が違えば 401）。鍵を log に出さない |
 | VPS の source | `grok-commander` だけ（Grok の鍵は Keychain `task-intake-bot-grok-commander` にある）。`duet-commander` の鍵は**まだ無い**（段 1 で作る） |
 | Mac の Task Hub | 5 分ごとに稼働（cycle ok）。本番の config の依頼元は `human-cli`・`grok-commander` |
