@@ -13,7 +13,8 @@ Vault の正本・開発ログへの反映は Mac から書けないので devlo
 1. `git -C ~/e-nexus-runtime/e-nexus-decision-layer fetch && git status -sb && git log --oneline -5`（他の session の commit・未 push）
 2. この文書 §2 の「状態」と実物の一致：`node scripts/device-node.mjs doctor`・`node scripts/storage-guard.mjs status`・`node --test tests/storage-guard-20261204.test.mjs tests/claude-duet-intake-20261204.test.mjs`
 3. `node scripts/runtime-ops.mjs human`（duet-intake-connect・duet-intake-roundtrip・storage-guard-windows・office-pc-storage-baseline・t7-scope が済んだか）
-4. relay：`node ~/e-nexus-runtime/e-nexus-devlog-relay/kit/devlog-relay-sender.mjs status --fetch`（rejected・held が無いか）
+4. relay：`node ~/e-nexus-runtime/e-nexus-devlog-relay/kit/devlog-relay-sender.mjs status --fetch`（rejected・held が無いか）。**sent の封が Vault に入ったかは relay_id で Vault の origin/master を grep して確かめる**（§7-1：status の sent は「取り込み待ち」で、取り込み済みとは限らない）
+5. T7：`node scripts/t7-backup.mjs inspect`（読むだけ・`docs/storage-operations.md` §7）
 
 ## 1. 2026-12-04 の Human 決定（発注）
 
@@ -66,3 +67,55 @@ Vault の正本・開発ログへの反映は Mac から書けないので devlo
 | 再実行してよい（冪等） | 再実行しない |
 |---|---|
 | `storage-guard start`（同じ sid は再開）・`finish`（終わった物は前の報告を返す・失敗は続きから）・`device-node doctor`・`handover-plan`・`retire-plan`・試験・`task-hub-exposure`・`runtime-ops human` | `device-node init`（既にあれば拒否するが、別の file を指して 2 つ目の device_id を作らない）・config 案の適用（Human の言葉の後に 1 回）・VPS の connect（Human）・relay の send 済みの封の直し（追記の封を足す） |
+
+## 7. 残タスクの総点検（2026-12-04 夕〜夜・Human の発注「残タスク総点検・実装・検証・正式運用仕上げ」）
+
+### 7-1. 照合で分かった事実（実機・読むだけ）
+
+| 項目 | 事実 | 扱い |
+|---|---|---|
+| 試験の基準 | `npm test` 1,156 件（pass 1,151・skip 5・fail 0）＋今回の T7 の 12 件 | 基準を更新 |
+| 端末 | `device-node doctor` FAIL 0（runtime-node・1 台だけの仕事 6 つ稼働・空き 301.9 GiB） | 変更なし |
+| 状態の写し（試験 A・実機） | claude.ai の connector（Duet と同じ鍵）で `get_task_status` `snapshot.e-nexus` を 1 回：built_at 08:57:30Z・監視の要約 08:50Z（7 分前）・github だけ warn | 稼働を確認 |
+| 依頼の往復（試験 B・実機） | 同じ connector で `status.query`（`cc-20261204-audit-status-01`）accepted → 同じ key の再送は `duplicate: true`（二重受付なし）→ business `personal` は `business_not_allowed`（VPS で拒否） | 結果は §7-4 |
+| VPS の版 | connector の道具は `submit_task`・`get_task_status`・`list_capabilities` の 3 つ＝**旧い版のまま**（`get_status_snapshot` は未導入）。旧い版でも `snapshot.*` の key の submit は Mac が `reserved_key` で拒み板に書かないので、写しは上書きされない | 下の 7-3 |
+| GitHub の warn | `github:en-generate-hub = differs_from_mac`：Mac の clone が GitHub より 7 commit 遅れ（2026-11-25 の承認の束縛の修正）・7 日以上。Mac の手元の変更 0・先行 0・CI の失敗 0 | Claude Code の ff は作業ログ Hook（relay mode）が merge／pull を拒む＝**Human が Terminal で 1 行**（台帳 `github-warn-ff-sync`） |
+| **relay の未取り込み（訂正）** | Phase 0 の「未取り込み 0」は誤り。**2026-11-13〜12-04 の 52 封（新規 14・追記 38）が sent のまま Vault に無い**（relay_id で Vault の origin/master を照合：取り込み済みの封は id が見つかる＝方法は正しい）。outbox の push 待ち 0・rejected／held 0・重複 0（どれも未取り込みのため） | **Windows の Claude Code が Project Guard の relay 取り込みで 52 封を取り込む**（台帳 `relay-ingest-backlog`） |
+| T7 | Mac に接続済み（exFAT・931.5 GiB・空き 920.7 GiB）。旧 PC の退避データは `Magician Launcher.app` の中（約 10.2 GiB・6,722 file・個人情報を含む） | `docs/storage-operations.md` §7。骨組みの道具を実装（承認待ち） |
+
+### 7-2. 残タスクの分類
+
+| 区分 | 物 |
+|---|---|
+| 完了済み（再実装しない） | Duet の接続・往復・x-api-key・権限の分離と Hermes の承認の試験（Human 確認）・状態の写しの本番（Mac）・storage-guard／device-node（Mac）・Task Hub・Hermes の常駐と承認境界（Phase 4 は既存のまま維持と決定済み）・Grok の撤去の手順（`docs/claude-duet.md` §4 段 3・config 案 `config.DUET-ONLY.PROPOSAL.json`） |
+| 今回 Mac で実施 | 総点検・試験 A／B（実機）・GitHub の warn の原因の特定・relay の 52 封の照合・T7 の実機調査と骨組みの道具（`scripts/t7-backup.mjs`・試験 12 件・独立監査 2 回〔1 回目：symlink で領域の外へ書ける 2 件・名前の変更や直下の新しい物を見逃す・NFD・空の manifest 等 9 件 → 作り直し・全部を回帰の試験に。2 回目：前の再現は全部直った・低 3 件〈失敗の時の比べ・md5 の無い行・残る競合の注記〉を直した〕）・VPS の新しい版の採否の判断（7-3） |
+| Windows 実機が必要 | relay の 52 封の取り込み・`device-node init`／`doctor`／`storage-guard status`（2 台）・会社 PC の容量の実測・Project Guard からの storage-guard の呼び出し（Vault の判断）・Grok Bot の app の削除・T7 へ写す場合の (a) 案（`t7_backup.py`） |
+| Human 承認が必要 | T7 の骨組みの作成（確認コード）・T7 へ写す PC と方式・T7 の Spotlight・退避データの別の写し・VPS の新しい版（`vps-intake-snapshot-deploy`）・Grok の段 3・進捗を写しに出す project（`snapshot-progress-projects`）・完了の知らせ（`task-done-notify`）・en-generate-hub の ff（Terminal 1 行） |
+| 方針未確定 | 開発進捗を Duet で答える範囲（Vault の件名が VPS と Anthropic へ渡る）・T7 の他 PC からの共有（Tailscale＋SMB 案）・Jev の追加（Duet の運用の実測が溜まってから） |
+| 今回の対象外 | LRP-01・Trading Lab・各アプリの機能開発・ドコモメール・Nod・1Password・見積 PDF（台帳の既存の行のまま） |
+
+### 7-3. VPS の `get_status_snapshot`（新しい版）の採否
+
+- 既に `get_task_status task_ref snapshot.e-nexus` で 1 回で読め、Duet は自然文 1 回で答えた（Human 確認）＝**データの経路は増えない**。新しい版の実益は ① 鮮度を VPS の時計で付ける（Duet の時刻の計算に頼らない）② Mac が止まった時に missing／very_stale と「submit_task で聞く」案内を返す（古い写しを今の状態と言わせない）③ 道具の名前で Duet が見つけやすい、の 3 つ。重複ではなく旧い経路の強化（新しい版でも `get_task_status` の `snapshot.*` は同じ扱いで残る）
+- 判断：**採用を推奨・優先度は低**（今の経路で困っていない）。反映は Human の Terminal（`connect-from-mac.sh --ssh … --intake`）。影響：VPS の受け口の再起動 1 回（数秒・その間の submit は Duet 側で失敗＝再送）。戻し方：`vps-apply.sh` が前の版と state を `/var/lib/e-nexus-maint/<時刻>/` へ写し、再起動の後に待ち受けなければ自動で前の版へ戻す。手で戻す時は同じ場所から
+- 開発進捗：経路（`config.snapshot.progress`）は実装済み・既定は無効。**外部への転送（VPS・Duet）は有効にしていない**。Claude Code の session の実時間の状態は取れない（Remote Control は Human が直接見る用）。案は §8-5 の 3 のまま（台帳 `snapshot-progress-projects`）
+
+### 7-4. 試験 B の結果
+
+- **合格（実機）**：09:02Z の回で取り込み → `succeeded`（Mac の task `t-20261204090736-71b37556`・source `duet-commander`・承認なし〈auto〉）→ connector の `get_task_status` で結果（監視の要約・Task Hub・Hermes の件数）を読めた。Mac の `task-hub verify-audit` OK 171 行。依頼の中身・結果に鍵の値なし
+- 試験 C（Hermes の承認境界）は 2026-12-04 に Human が Duet から確かめ済み（`awaiting_approval`）＝有料の `hermes.task` を今回は出していない。境界の模擬は `tests/claude-duet-chain-20261204.test.mjs`（全体の試験で pass）
+
+### 7-5. 端末ごとの残りの手順（Windows は実機の未試験＝模擬の試験だけ）
+
+| 端末 | 誰が | 手順 | 目的 |
+|---|---|---|---|
+| 自宅ノート（dev-primary） | Windows の Claude Code | ① relay の 52 封の取り込み（台帳 `relay-ingest-backlog`）② decision-layer を `git pull` → `node scripts/device-node.mjs init --role dev-primary --protected-root C:\AI-Media-Assets --protected-root <Dropbox の folder> --gdrive stream --dropbox online-only` → `doctor` → `node scripts/storage-guard.mjs status` → 結果を relay で返す（`docs/device-lifecycle.md` §2）③ Project Guard の session-start から storage-guard を呼ぶかを Vault で決める ④（任意・Human の判断）T7 を差し替えて `t7_backup.py`（`t7-copy-method`） | 容量管理・端末の登録・記録の同期 |
+| 自宅ノート | Human | Grok Bot の app（1.3.0）の削除（`grok-retire-windows-app`・段 3 の後でよい） | Grok の撤去 |
+| 会社 PC（dev-standby） | Windows の Claude Code | `device-node init --role dev-standby …` → `doctor` → `storage-guard status`（**空き容量の実測**）→ relay で返す（台帳 `office-pc-storage-baseline`）→ Mac の Claude Code が `storage-policy.json` の provisional を外す | 会社 PC の基準 |
+| Mac mini（runtime-node） | Human（Terminal） | `bash ~/e-nexus-runtime/tools/ff-sync-2026-11-11.sh`（GitHub の warn）・T7 の承認（確認コード）・VPS の新しい版（任意）・Grok の段 3（`docs/claude-duet.md` §4 段 3） | warn の解消・T7・Duet の仕上げ |
+
+Grok の撤去の順（`docs/claude-duet.md` §4 段 3 と §7 の C 区分。Duet の検収 A・B は今回も実機で合格＝前提は満たした）：
+1. Human「grok-intake を外す」→ Terminal で `connect-from-mac.sh --ssh <VPS> --remove-source grok-commander`（vps-apply が前の版を保存・失敗なら自動で戻す）→ 表示される 1 行で Keychain の Grok の鍵を削除
+2. Claude Code が Mac の config を `config.DUET-ONLY.PROPOSAL.json` へ（前の config を残す・次の回 ok・Grok の鍵で 401）
+3. `docs/grok-bot.md` の頭に「退役」・台帳の grok-* を閉じる・Windows の app は Human
+戻し方：段 1 と同じコマンドで `--source grok-commander` を足し直す（鍵は新しく作られる）・Mac の config を前の file へ。Duet・共通の受け口（`intake.mjs`・Task Hub・Cloudflare）はどの段でも変えない

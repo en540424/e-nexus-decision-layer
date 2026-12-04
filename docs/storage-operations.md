@@ -81,3 +81,47 @@ Google Drive のストリーミングのキャッシュ（Windows は DriveFS）
 - DR（`dr.config.json`・machineId・onlineOnly・`/FFT`）・Project Guard・Map の変更（Windows の正本の道具）
 - `C:\AI-Media-Assets`・OpenMontage の資産・課金台帳・既存の絶対パスの移動や削除
 - ページファイル・macOS の仮想メモリ・system のキャッシュ・アプリの内部 DB・作業中の file の削除
+
+## 7. Samsung T7（独立バックアップ・2026-12-04 Mac mini に接続）
+
+上位の正本：Vault `05_video/GoogleDrive素材ライブラリ台帳.md` §7（置き場所 `<T7>/AI-Media-Backup/`＝Drive の `AI-Media-Assets/` と同じ構成・課金台帳は `_extra/en-generate-hub-data`・Windows の `t7_backup.py`）。
+道具：`scripts/t7-backup.mjs`（依存ゼロ）・骨組み `policies/storage/t7-backup-layout.json`・試験 `tests/t7-backup-20261204.test.mjs`。
+
+### 7-1. 実機の確かめ（2026-12-04・読むだけ）
+
+| 項目 | 値 |
+|---|---|
+| 接続 | Mac mini・USB・`/Volumes/T7`・SMART Verified・SSD |
+| 形式・容量 | exFAT（journal なし）・931.5 GiB・空き 920.7 GiB（使用 約 11 GB）。読み書きできる・所有者の概念なし（この OS ユーザーだけが読める 700） |
+| 既存の物 | 直下に 3 つ（`.app` の folder 1・Samsung の Windows 用 launcher と証明書の file 2）＋OS の管理 folder（`.Spotlight-V100`・`.fseventsd`・`System Volume Information`・`$RECYCLE.BIN`） |
+| 旧 PC の退避データ | **Samsung の `Magician Launcher.app` の中**（`Contents` 以外に旧 PC の Desktop・Downloads・Documents・scan・会社の folder・メールの保存 file 1 つ〔約 4.1 GB〕・PDF 等）。6,722 file・約 10.2 GiB・更新 2011〜2026-01。作業員の名簿・雇用の書類など**個人情報を含む**。Desktop の中と会社の folder の中の同名の業務 folder 2 つは file 数がほぼ同じ（約 2,630・path と大きさの差 7 行）＝ほぼ重複 |
+| バックアップ領域 | 無い（`AI-Media-Backup` は未作成） |
+
+### 7-2. 既存の退避データを守るための注意（Human）
+
+- **Finder でその `.app` をダブルクリックしない**（中に本物の Samsung の app〈`Contents/MacOS`〉があり、アプリとして起動する）。中を見る時は右クリック「パッケージの内容を表示」か Terminal。
+- **Samsung Magician（Windows・Mac）で T7 を更新しない**：launcher の更新が `.app` を置き換えると中のデータを失うおそれ（未確認だが、置き場所がアプリの中である限り危険）。
+- exFAT は journal が無い：外す時は必ず取り出し（Finder の ⏏）。
+- Spotlight が中を索引している（接続時に `.Spotlight-V100` ができた）＝この Mac の検索に業務・個人の書類の名前が出る。止める（`mdutil -i off /Volumes/T7`）かは Human（T7 の設定の変更）。
+- この退避データの写しが他（Dropbox の業務の木など）にあるかは未確認。T7 だけなら唯一の写し＝Human が「別の場所へ写して照合するか」を決める。AI は移動・改名・削除・アプリの外への移設をしない。
+
+### 7-3. 骨組みの作成（Human の承認の後・Claude Code が自動）
+
+1. `node scripts/t7-backup.mjs inspect`（読むだけ）→ `plan`（読むだけ・作るフォルダと確認コード）
+2. Human が「T7 の骨組みを作る（確認コード <12hex>）」と言う → `node scripts/t7-backup.mjs apply --confirm <12hex>`
+   - 1 段ずつ lstat で解き、symlink・フォルダでない物・NFC と NFD で同じ名前が 2 つある場所は拒否（領域の外へ書かない）。作るのは `AI-Media-Backup/` と Drive で確かめた区分（直下 12・`07_案件別` の下 4・`_extra/en-generate-hub-data`・`_records`）と `_records/area.json` だけ。mkdir だけ・上書きなし
+   - 前後で領域の外の全部の指紋（相対 path・大きさ・更新時刻の並びの hash）と直下の一覧を比べ、変われば NG。volume・形式・既存の物の指紋・作る物が plan と違えば確認コードが合わず止まる
+3. 2026-12-04 の plan：作る物 21（フォルダ 20＋`_records/area.json`）・確認コード `7b2450c1230d`（volume を差し直す・既存の物が変わる・構成が変わると変わる。実行前に plan をもう一度）
+
+### 7-4. 写しと照合（骨組みの後・別の承認）
+
+- 何を写すか（Vault 台帳 §7 の 219 件・約 102 GiB：Visual Park → ライブラリ 208 単位 → 課金台帳）と、**どの PC で写すか**は Human：
+  - (a) T7 を Windows の自宅 PC へ一時的に差し替え、既存の `t7_backup.py`（`check` → `step` → `restore 12`）。置き場所は同じ `AI-Media-Backup`。exFAT なので両方で読める
+  - (b) Mac で写す：Mac には Drive の local の場所が無い（`google_drive=none`）。Drive for desktop か rclone の導入と Google の許可（Human）が要る。Drive の一時保存で Mac の空き（runtime-node の block 50 GiB）を割らない 1 単位ずつ
+- 照合：`node scripts/t7-backup.mjs verify --manifest <jsonl>`（1 行 `{rel, size, md5}`・Windows の `md5cache` から書き出す・読むだけ・`--sample N` で読み戻しの抜き取り。md5 の無い行・symlink・領域の外の path は合格にしない）
+- 注意：apply の間に Finder が旧 PC の folder へ `.DS_Store` を書くと NG（誤報・安全側）になる＝apply の間は T7 を Finder で開かない。解いた後に別の process が親を symlink に替える隙は Node では閉じきれない（直前に解き直して最小化）＝apply の間に T7 へ書く他の処理を動かさない
+- 規則：Drive とは同期しない（削除の連動なし）・写した後も Drive・Dropbox・会社 PC の原本を消さない・旧 PC の退避データと混ぜない（`AI-Media-Backup` の外は触らない）
+
+### 7-5. 他の PC から T7 を使う（案・未実施）
+
+Mac の外への新しい公開・port は作らない。案：Tailscale（2026-10-22 承認済み・未導入）の上で macOS のファイル共有（SMB）を tailnet の中だけに許す。T7 の退避データは個人情報を含むので、共有するなら `AI-Media-Backup` だけを共有の点にする。導入・共有の設定は Human（保守の窓）。

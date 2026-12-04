@@ -1,0 +1,31 @@
+{
+  "schema": "enexus-t7-backup-layout-v1",
+  "updated": "2026-12-04",
+  "$comment": "Samsung T7 の AI 素材バックアップ専用領域の骨組み（scripts/t7-backup.mjs・docs/storage-operations.md §7）。上位の正本は Vault『GoogleDrive素材ライブラリ台帳』§7（置き場所 <T7>/AI-Media-Backup/＝Drive の AI-Media-Assets/ と同じ構成・課金台帳は _extra/en-generate-hub-data）。Windows の t7_backup.py と同じ置き場所なので、どちらの PC で写しても同じ木になる。フォルダ名は 2026-12-04 に Drive の実物（AI-Media-Assets の直下 12・07_案件別 の直下 4）を読んで確かめた。推測で足さない。深い階層は写す時にできるので、ここには持たない。Drive の構成が変わったら、Drive を読み直してからこの file を直す。",
+  "area": "AI-Media-Backup",
+  "source": "Google Drive マイドライブ/AI-Media-Assets（主保存先）",
+  "verified_from_drive_at": "2026-12-04",
+  "dirs": [
+    "00_運用ルール",
+    "01_ブランド共通",
+    "02_人物・キャラクター",
+    "03_商品・サービス",
+    "04_背景・ロケーション",
+    "05_映像表現参考",
+    "06_音声・音楽",
+    "07_案件別",
+    "07_案件別/_YYYY-MM_案件名_テンプレート",
+    "07_案件別/2026-07_AIツール共通検証",
+    "07_案件別/2026-10_YT01_OpenAI-dots",
+    "07_案件別/2026-11_MA-29_3D制作資産集中生成",
+    "08_モデル検証",
+    "09_購入素材・編集テンプレート",
+    "10_技術検証・研究",
+    "99_保留・未分類",
+    "_extra",
+    "_extra/en-generate-hub-data",
+    "_records"
+  ],
+  "os_managed_top_level": [".Spotlight-V100", ".fseventsd", ".Trashes", ".TemporaryItems", ".DS_Store", "System Volume Information", "$RECYCLE.BIN"],
+  "planned_backup_gib": 107
+}
