@@ -32,7 +32,7 @@ test('受け口に直接（--edge none）：認証の前は 401・GET /mcp は 4
   try {
     const r = await runEdgeCheck({ url: env.url, edge: 'none' });
     assert.equal(r.ok, true, JSON.stringify(r.checks));
-    assert.equal(r.checks.length, 8);
+    assert.equal(r.checks.length, 9); // 2026-12-04：x-api-key の違う鍵（mcp_bad_api_key）を足した
     const b = await runEdgeCheck({ url: env.url, edge: 'none', bearer: BOT });
     assert.equal(b.ok, true, JSON.stringify(b.checks));
     assert.deepEqual(b.checks.slice(-3).map((c) => c.id), ['mcp_initialize', 'mcp_tools', 'mcp_capabilities']);
