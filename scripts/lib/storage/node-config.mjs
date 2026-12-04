@@ -6,10 +6,11 @@
  * PC を替えても共通のコードは同じで、新しい端末で init し直すだけ（旧端末の node.json を写さない＝同じ device_id の 2 台を作らない）。
  */
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { renameOver } from './session-ledger.mjs';
 
 export const NODE_SCHEMA = 'enexus-node-v1';
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -123,5 +124,5 @@ export function writeJsonAtomic(file, obj, mode = 0o600) {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.tmp-${process.pid}-${randomBytes(3).toString('hex')}`;
   writeFileSync(tmp, `${JSON.stringify(obj, null, 2)}\n`, { mode });
-  renameSync(tmp, file);
+  renameOver(tmp, file); // Windows の一時的な EPERM／EBUSY は数回やり直す
 }

@@ -95,10 +95,15 @@ export function fingerprint(p) {
   return { files, dirs, bytes, unreadable, hash: h.digest('hex') };
 }
 
-/** 領域の外（OS の管理 folder を除く）の直下の生の名前の一覧 */
+/** 領域の外（OS の管理 folder を除く）の直下の生の名前の一覧。
+ * `._<area>` は macOS が exFAT で領域のフォルダの拡張属性（com.apple.provenance 等）を置く AppleDouble の付属 file＝領域の一部として数えない
+ * （2026-12-04 の本番の apply で mkdir の直後に OS が作り、旧データは不変なのに NG になった）。旧データ側の `._*` は今までどおり比べる */
 function outsideNames(root, layout) {
   const os = new Set((layout.os_managed_top_level ?? []).map(nfc));
-  return readdirSync(root).filter((n) => nfc(n) !== layout.area && !os.has(nfc(n))).sort();
+  const sidecar = nfc(`._${layout.area}`);
+  // 付属として外すのは「普通の file・64 KiB 以下」の時だけ（AppleDouble は 4 KiB 前後）。フォルダ・symlink・大きい物は旧データとして比べる（監査 2026-12-04 L4）
+  const isSidecar = (n) => { if (nfc(n) !== sidecar) return false; try { const st = lstatSync(join(root, n)); return st.isFile() && st.size <= 64 * 1024; } catch { return false; } };
+  return readdirSync(root).filter((n) => nfc(n) !== layout.area && !os.has(nfc(n)) && !isSidecar(n)).sort();
 }
 
 export function inspect(root, { layout = loadLayout(), volumeInfo = realVolumeInfo } = {}) {

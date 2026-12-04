@@ -21,6 +21,25 @@ export const snapshotRef = (business) => `${SNAPSHOT_REF_PREFIX}${business}`;
 const BODY_LIMIT = MAX_BODY_BYTES - 512; // 署名・封の余白
 const SUBJECT_MAX = 120;
 const PROGRESS_ITEMS = 5;
+/**
+ * 外（VPS・Duet・Anthropic）へ出さない件名（2026-12-04）。件名の頭の絞り込み（subject_prefixes・paths）の後の二重の守り：
+ * 当たった commit は件名ごと出さず、project の withheld に件数だけ。対象：Trading Lab・LRP・口座／証券／取引の語・IP・mail・鍵らしい文字列・
+ * Secret の語・local のホスト名。誤って落とすのは安全側（件数で分かる）。語を足す時は試験（tests/claude-duet-snapshot-20261204.test.mjs）も
+ */
+export const SUBJECT_DENY = [
+  /trading|\blrp|lrp-\d|ai-trading|parallels|\bmt-?[45]\b|metatrader|broker|トレーディング|トレード|自動売買|口座|証券|実資金|約定|建玉/i,
+  /\b[0-9a-f]{1,4}(?::[0-9a-f]{0,4}){2,7}\b/i, // IPv6（fe80::1 等。時刻 12:34 は 2 つ目の : が無いので当たらない）
+  /\b\d{1,3}(?:\.\d{1,3}){3}\b/, // IPv4
+  /\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b/i, // MAC
+  /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/, // mail
+  /\b(?:sk|pk|rk|ghp|gho|ghs|github_pat|xox[abps]|AKIA)[-_]?[A-Za-z0-9_-]{12,}/, // 鍵の形（sk-ant-… を含む）
+  /\b[0-9a-f]{32,}\b/i, // 長い hex（鍵・token のおそれ）
+  /password|passwd|secret|api[_ -]?key|token=|パスワード|秘密鍵/i,
+  /\b[\w-]+\.(?:local|lan|home|internal|ts\.net)\b/i, // 手元・tailnet のホスト名
+];
+/** 全角（ＬＲＰ・ｔｒａｄｉｎｇ）は NFKC で揃え、幅の無い文字・向きの制御の文字を除いてから比べる（監査 2026-12-04 M2）。人の名前は正規表現では捕まえられない＝件名の頭で絞る project の選び方で守る */
+const ZW = new RegExp('[' + String.fromCharCode(0x200b) + '-' + String.fromCharCode(0x200f) + String.fromCharCode(0x2060) + String.fromCharCode(0xfeff) + String.fromCharCode(0x202a) + '-' + String.fromCharCode(0x202e) + String.fromCharCode(0x00ad) + ']', 'g');
+export const subjectWithheld = (subject) => { const s = String(subject).normalize('NFKC').replace(ZW, ''); return SUBJECT_DENY.some((re) => re.test(s)); };
 const NOTE = 'Saved snapshot made by the private machine every ~5 minutes; NOT real-time. Always tell the user built_at and runtime.generated_at (and their age) and do not present this as the current live state. Progress (if present) is the recorded history (commits), not what a session is doing right now.';
 
 const iso = (ms) => new Date(ms).toISOString();
@@ -70,12 +89,15 @@ export function progressFromVault({ vaultDir, projects, run = spawnSync, now, fe
     if (p.paths?.length) args.push('--', ...p.paths);
     const r = git(args);
     if (r.status !== 0) { out.projects.push({ id: p.id, label: p.label, available: false }); continue; }
+    let withheld = 0;
     const items = String(r.stdout).split('\n').filter(Boolean).map((l) => {
       const [hash, at, ...rest] = l.split('\t');
-      const subject = [...rest.join('\t')].slice(0, SUBJECT_MAX).join('');
+      const full = rest.join('\t');
+      if (subjectWithheld(full)) { withheld += 1; return null; } // 切る前の全文で判定（120 字の後ろに在る語も落とす）
+      const subject = [...full].slice(0, SUBJECT_MAX).join('');
       return { at, subject, ref: hash };
-    });
-    out.projects.push({ id: p.id, label: p.label, available: true, last_recorded_at: items[0]?.at ?? null, recent: items });
+    }).filter(Boolean);
+    out.projects.push({ id: p.id, label: p.label, available: true, last_recorded_at: items[0]?.at ?? null, recent: items, ...(withheld ? { withheld } : {}) });
   }
   return out;
 }
@@ -90,6 +112,7 @@ function fit(body) {
   if (ok()) return JSON.stringify(body);
   delete body.progress;
   body.truncated = true;
+  body.progress_omitted = true; // 何を落としたかを分かるように（監査 2026-12-04）
   if (ok()) return JSON.stringify(body);
   delete body.tasks;
   return JSON.stringify(body);

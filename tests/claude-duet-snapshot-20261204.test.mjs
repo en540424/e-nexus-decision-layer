@@ -7,14 +7,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { TOOLS, startIntake } from '../deploy/vps-task-intake/intake.mjs';
 import { buildBrief } from '../scripts/lib/runtime-brief.mjs';
 import { ingestInbox } from '../scripts/lib/task-hub/intake.mjs';
 import { runOnce } from '../scripts/lib/task-hub/runner.mjs';
-import { buildSnapshots, progressFromVault, snapshotRef } from '../scripts/lib/task-hub/snapshot.mjs';
+import { buildSnapshots, progressFromVault, snapshotRef, subjectWithheld } from '../scripts/lib/task-hub/snapshot.mjs';
 import { ack, pull, pushSnapshots, pushStatuses, writeInbox } from '../scripts/lib/task-hub/vps-client.mjs';
 import { runSync } from '../scripts/task-intake-sync.mjs';
 import { NOW, makeEnv } from './task-hub-helpers.mjs';
@@ -362,4 +362,95 @@ test('監査 2：件名の頭に括弧があっても文字として絞る（ERE
     progressFromVault({ vaultDir: path.join(dir, 'none'), projects: [], run, now: NOW + 61 * 60_000, fetchMinutes: 60, attemptFile: mark });
     assert.equal(calls.filter((c) => c === 'fetch').length, 2);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+const gitIn = (dir) => (...a) => spawnSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...a], { encoding: 'utf8', timeout: 15_000 });
+const rec = (git, dir, name, msg) => { writeFileSync(path.join(dir, name), msg); git('add', '.'); git(['com', 'mit'].join(''), '-qm', msg); };
+
+test('進捗の件名の二重の守り（2026-12-04）：Trading Lab・LRP・口座・IP・MAC・mail・鍵の形・Secret の語・local のホスト名の件名は出さず withheld に件数だけ・普通の件名は通す', () => {
+  const deny = ['Trading Lab の監視を直す', 'LRP-01 の再アーム', 'ai-trading-lab-runtime の更新', '口座の残高の表', '接続先 10.0.0.12 を変更', 'MAC 00:1a:2b:3c:4d:5e', 'user@example.com に送る', 'ghp_abcdefghijklmnop1234 を入れた', `hash ${'a'.repeat(40)}`, 'password を Keychain へ', 'API key の置き場所', 'host-a.local の確認', `祭礼運営：${'長'.repeat(130)} trading`];
+  for (const s of deny) assert.equal(subjectWithheld(s), true, s);
+  const pass = ['祭礼運営：第25回の受付画面', '旅レートカメラ：索引へ v8 の取り込み', 'E-NEXUS：Human 発注で decision-gate を追加', 'fix(duet): 写しの鮮度 e094be47', 'docs: 2026-12-04 の記録 v1.2.3'];
+  for (const s of pass) assert.equal(subjectWithheld(s), false, s);
+  const dir = mkdtempSync(path.join(tmpdir(), 'snap-deny-'));
+  const git = gitIn(dir);
+  try {
+    git('init', '-q');
+    rec(git, dir, 'f0.md', '祭礼運営：受付');
+    rec(git, dir, 'f1.md', '祭礼運営：Trading Lab と同じ VM');
+    rec(git, dir, 'f2.md', `祭礼運営：${'長'.repeat(130)} 10.1.2.3`);
+    git('update-ref', 'refs/remotes/origin/master', 'HEAD');
+    const p = progressFromVault({ vaultDir: dir, projects: [{ id: 'sairei', label: '祭礼運営', subject_prefixes: ['祭礼運営'] }, { id: 'clean', label: 'c', paths: ['f0.md'] }], now: NOW });
+    assert.deepEqual(p.projects[0].recent.map((x) => x.subject), ['祭礼運営：受付']);
+    assert.equal(p.projects[0].withheld, 2);
+    assert.equal(JSON.stringify(p).includes('Trading'), false);
+    assert.equal(JSON.stringify(p).includes('10.1.2.3'), false);
+    assert.equal('withheld' in p.projects[1], false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('snapshot の --dry-run yes は作るだけで Keychain・VPS に触らない・--progress-file は dry-run の時だけ・絶対 path だけ（2026-12-04）', async () => {
+  const touched = [];
+  const kc = (s) => { touched.push(s); return null; };
+  const built = [];
+  const impl = async (...a) => { built.push(a); return [{ source: 's', business: 'b', body: '{}' }]; };
+  const r = await runSync({ argv: ['snapshot', '--store', '/x', '--dry-run', 'yes'], keychain: kc, buildSnapshotsImpl: impl });
+  assert.deepEqual([r.code, r.exit, touched.length, r.snapshots.length], ['dry_run', 0, 0, 1]);
+  assert.deepEqual(built[0][4], { progressFile: null });
+  const r2 = await runSync({ argv: ['snapshot', '--store', '/x', '--dry-run', 'yes', '--progress-file', '/abs/p.json'], keychain: kc, buildSnapshotsImpl: impl });
+  assert.equal(r2.code, 'dry_run'); assert.deepEqual(built[1][4], { progressFile: '/abs/p.json' });
+  for (const argv of [
+    ['snapshot', '--store', '/x', '--dry-run', 'no'],
+    ['snapshot', '--store', '/x', '--progress-file', '/abs/p.json'],
+    ['snapshot', '--store', '/x', '--dry-run', 'yes', '--progress-file', 'rel.json'],
+    ['snapshot', '--store', '/x', '--dry-run', 'yes', '--retract', 'yes'],
+    ['pull', '--inbox', '/i', '--dry-run', 'yes'],
+  ]) assert.equal((await runSync({ argv, keychain: kc, buildSnapshotsImpl: impl })).code, 'usage', argv.join(' '));
+  assert.equal(touched.length, 0);
+  assert.equal(built.length, 2);
+  // 本物の組み立て：store の config を変えず、案の progress で作る・fetch しない
+  const t = await setup();
+  const dir = mkdtempSync(path.join(tmpdir(), 'snap-dry-'));
+  const git = gitIn(dir);
+  try {
+    git('init', '-q'); rec(git, dir, 'a.md', '祭礼運営：受付'); git('update-ref', 'refs/remotes/origin/master', 'HEAD');
+    const storeDir = path.join(t.env.root, 'store');
+    const cfgPath = path.join(storeDir, 'config.json');
+    const { snapshot: _s, ...noSnap } = t.env.config; // 本番の config は写しが無効（progress なし）の形
+    writeFileSync(cfgPath, JSON.stringify({ ...noSnap, snapshot: { ...SNAP, enabled: false } }));
+    const before = readFileSync(cfgPath, 'utf8');
+    const pf = path.join(dir, 'progress.json');
+    writeFileSync(pf, JSON.stringify({ vault_dir: dir, fetch_minutes: 60, projects: [{ id: 'sairei', label: '祭礼運営', businesses: ['biz-a'], subject_prefixes: ['祭礼運営'] }] }));
+    const r3 = await runSync({ argv: ['snapshot', '--store', storeDir, '--dry-run', 'yes', '--progress-file', pf], keychain: kc });
+    assert.equal(r3.code, 'dry_run', JSON.stringify(r3));
+    const a = JSON.parse(r3.snapshots.find((s) => s.business === 'biz-a' && s.source === 'duet-commander').body);
+    assert.equal(a.progress.projects[0].recent[0].subject, '祭礼運営：受付');
+    assert.equal(readFileSync(cfgPath, 'utf8'), before);
+    assert.equal(existsSync(path.join(dir, '.git', 'FETCH_HEAD')), false);
+    assert.equal(existsSync(path.join(storeDir, 'snapshot-vault-fetch.attempt')), false);
+    assert.equal(touched.length, 0);
+  } finally { await t.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('監査 2026-12-04：件名の守りの漏れ（全角・幅の無い文字・カナ・IPv6・tailnet のホスト名・Anthropic の鍵の形）を塞いだ・時刻と版は通す', () => {
+  const deny = ['ｔｒａｄｉｎｇ の更新', 'ＬＲＰ 更新', 'ＭＴ５ の設定', 'tr' + String.fromCharCode(0x200b) + 'ading', 'トレーディングの記録', 'FX 自動売買', 'metatrader の更新', 'mt-5 の再起動', 'fe80::1 へ', '2001:db8::1 の確認', 'mac-mini.lan の確認', 'node-a.tail1234.ts.net へ', 'sk-ant-api03-abcdEFGH1234-xyz を入れた'];
+  for (const s of deny) assert.equal(subjectWithheld(s), true, s);
+  for (const s of ['会議 12:34 に開始', '第 3 回 10:00〜12:00', 'v1.2.3 を出す', '祭礼運営：画面 X::Y の表示']) assert.equal(subjectWithheld(s), false, s);
+});
+
+test('監査 2026-12-04：dry-run は本番の config に fetch_minutes が在っても Vault を fetch しない', async () => {
+  const t = await setup();
+  const dir = mkdtempSync(path.join(tmpdir(), 'snap-nofetch-'));
+  const git = gitIn(dir);
+  try {
+    git('init', '-q'); rec(git, dir, 'a.md', '祭礼運営：受付'); git('update-ref', 'refs/remotes/origin/master', 'HEAD');
+    git('remote', 'add', 'origin', path.join(dir, 'no-such-remote'));
+    const storeDir = path.join(t.env.root, 'store');
+    const { snapshot: _s, ...noSnap } = t.env.config;
+    writeFileSync(path.join(storeDir, 'config.json'), JSON.stringify({ ...noSnap, snapshot: { ...SNAP, progress: { vault_dir: dir, fetch_minutes: 30, projects: [{ id: 'sairei', label: '祭礼運営', businesses: ['biz-a'], subject_prefixes: ['祭礼運営'] }] } } }));
+    const r = await runSync({ argv: ['snapshot', '--store', storeDir, '--dry-run', 'yes'], keychain: () => { throw new Error('keychain'); } });
+    assert.equal(r.code, 'dry_run', JSON.stringify(r));
+    assert.equal(existsSync(path.join(dir, '.git', 'FETCH_HEAD')), false);
+    assert.equal(existsSync(path.join(storeDir, 'snapshot-vault-fetch.attempt')), false);
+  } finally { await t.close(); rmSync(dir, { recursive: true, force: true }); }
 });

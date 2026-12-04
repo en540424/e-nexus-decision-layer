@@ -212,3 +212,40 @@ test('途中で失敗した apply も既存の物を比べて返す（再監査 
   assert.equal(r.ok, false); assert.equal(r.code, 'write_failed'); assert.equal(r.legacy_unchanged, true); assert.equal(typeof r.legacy_entries, 'number');
   rmSync(root, { recursive: true });
 });
+
+test('macOS が作る領域の AppleDouble（._AI-Media-Backup）は NG にしない・旧データ側の ._ と直下の他の新しい物は今までどおり NG（2026-12-04 本番の誤報）', () => {
+  const root = fakeT7();
+  const p = plan(root, { volumeInfo: vol() });
+  const r = apply(root, p.confirm, { volumeInfo: vol(), beforeCheck: () => writeFileSync(join(root, `._${AREA}`), 'appledouble') });
+  assert.equal(r.ok, true); assert.equal(r.legacy_unchanged, true);
+  const after = inspect(root, { volumeInfo: vol() });
+  assert.equal(after.ok, true); assert.equal(after.existing.length, 2); assert.deepEqual(after.missing, []);
+  rmSync(root, { recursive: true });
+  for (const stray of ['._Vendor Launcher.exe', '._AI-Media-Backup-x', 'AI-Media-Backup.bak']) {
+    const root2 = fakeT7();
+    const p2 = plan(root2, { volumeInfo: vol() });
+    const r2 = apply(root2, p2.confirm, { volumeInfo: vol(), beforeCheck: () => writeFileSync(join(root2, stray), 's') });
+    assert.equal(r2.code, 'legacy_changed_during_apply', stray);
+    rmSync(root2, { recursive: true });
+  }
+  const root3 = fakeT7();
+  writeFileSync(join(root3, 'Vendor Launcher.app', '._mail.pst'), 'a');
+  const f = fingerprint(join(root3, 'Vendor Launcher.app'));
+  writeFileSync(join(root3, 'Vendor Launcher.app', '._mail.pst'), 'ab');
+  assert.notEqual(fingerprint(join(root3, 'Vendor Launcher.app')).hash, f.hash);
+  rmSync(root3, { recursive: true });
+});
+
+test('監査 2026-12-04：._AI-Media-Backup がフォルダ・大きい file の時は付属と見なさず旧データとして比べる', () => {
+  for (const make of [(q) => mkdirSync(q), (q) => writeFileSync(q, 'x'.repeat(70 * 1024))]) {
+    const root = fakeT7();
+    make(join(root, `._${AREA}`));
+    const r = inspect(root, { volumeInfo: vol() });
+    assert.equal(r.existing.length, 3);
+    rmSync(root, { recursive: true });
+  }
+  const root = fakeT7();
+  writeFileSync(join(root, `._${AREA}`), 'a'.repeat(4096));
+  assert.equal(inspect(root, { volumeInfo: vol() }).existing.length, 2);
+  rmSync(root, { recursive: true });
+});

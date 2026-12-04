@@ -2,7 +2,7 @@
 /**
  * 端末の登録・診断・交換（2026-12-04・docs/device-lifecycle.md）。依存ゼロ・Windows／macOS 共通。
  *
- *   node scripts/device-node.mjs init --role <role> [--label <t>] [--scratch-root <abs>] [--state-root <abs>] [--work-root <abs>]… [--protected-root <abs>]… [--gdrive <mode>] [--dropbox <mode>] [--replaces <device_id>]
+ *   node scripts/device-node.mjs init --role <role> [--label <t>] [--scratch-root <abs>] [--state-root <abs>] [--work-root <abs>]… [--protected-root <abs>]… [--gdrive <mode>] [--gdrive-root <abs>] [--dropbox <mode>] [--dropbox-root <abs>] [--replaces <device_id>]
  *   node scripts/device-node.mjs show [--json]
  *   node scripts/device-node.mjs set-role <role>
  *   node scripts/device-node.mjs doctor [--json]                 読むだけ（PASS／INFO／WARN／FAIL）。FAIL があれば exit 1
@@ -64,6 +64,8 @@ export const realProbe = {
     const cs = join(home, 'Library', 'CloudStorage');
     try { for (const n of readdirSync(cs)) { if (n.startsWith('GoogleDrive')) hints.google_drive += 1; if (n.startsWith('Dropbox')) hints.dropbox += 1; } } catch { /* 無い */ }
     if (existsSync(join(home, 'Dropbox'))) hints.dropbox += 1;
+    // Windows：Drive for desktop の stream は drive 文字（既定 G:）の「マイドライブ／My Drive」。数えるだけ（init の --gdrive-root は Human が書く）
+    if (process.platform === 'win32') for (const d of ['G:\\マイドライブ', 'G:\\My Drive']) if (existsSync(d)) hints.google_drive += 1;
     return hints;
   },
   reposConf: () => { try { return readFileSync(join(REPO, 'deploy', 'macos', 'repos.conf'), 'utf8'); } catch { return ''; } },

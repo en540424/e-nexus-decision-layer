@@ -74,6 +74,17 @@ Google Drive のストリーミングのキャッシュ（Windows は DriveFS）
 
 - **Mac（runtime-node）**：decision-layer の `.claude/settings.local.json`（Git の外）に SessionStart（startup・resume・clear・compact）・UserPromptSubmit（heartbeat）・SessionEnd の hook を入れた（2026-12-04）。`hook` は設定（node.json）が無い端末では何もせず、何があっても exit 0。user 範囲（`~/.claude`）には入れない（Trading Lab の Claude Code が同じ OS ユーザー）。
 - **Windows**：正式の SessionStart は Vault の Project Guard（`enexus-project-guard.mjs session-start`）。そこから `node <decision-layer>/scripts/storage-guard.mjs hook session-start` を 1 行呼ぶ案を relay で送る（Vault の変更は Windows の Claude Code）。採用までは各 PC で `device-node init` → 手作業の `start`／`finish` で同じ規則が使える。
+- **Windows で Claude Code の hook として直接入れる場合の見本**（Project Guard の判断が出るまでの代わり・入れるかは各 PC の Claude Code が Vault の規則で決める。user 範囲ではなく decision-layer の `.claude\settings.local.json`）。JSON の中の `\` は `\\` と書くか `/` を使う。`node` は PATH の物：
+
+```json
+{ "hooks": {
+  "SessionStart":     [{ "matcher": "startup|resume|clear|compact", "hooks": [{ "type": "command", "command": "node \"C:/Users/<you>/e-nexus-runtime/e-nexus-decision-layer/scripts/storage-guard.mjs\" hook session-start" }] }],
+  "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "node \"C:/Users/<you>/e-nexus-runtime/e-nexus-decision-layer/scripts/storage-guard.mjs\" hook heartbeat" }] }],
+  "SessionEnd":       [{ "hooks": [{ "type": "command", "command": "node \"C:/Users/<you>/e-nexus-runtime/e-nexus-decision-layer/scripts/storage-guard.mjs\" hook session-end" }] }]
+} }
+```
+
+  `<you>` と repo の場所は各 PC の実物に置き換える。hook は node.json が無い端末では何もせず、何があっても exit 0（Claude Code を止めない）。入れた後は新しい session の始めに storage-guard の 1 行が出ることを確かめる
 
 ## 6. しないこと
 
@@ -95,7 +106,7 @@ Google Drive のストリーミングのキャッシュ（Windows は DriveFS）
 | 形式・容量 | exFAT（journal なし）・931.5 GiB・空き 920.7 GiB（使用 約 11 GB）。読み書きできる・所有者の概念なし（この OS ユーザーだけが読める 700） |
 | 既存の物 | 直下に 3 つ（`.app` の folder 1・Samsung の Windows 用 launcher と証明書の file 2）＋OS の管理 folder（`.Spotlight-V100`・`.fseventsd`・`System Volume Information`・`$RECYCLE.BIN`） |
 | 旧 PC の退避データ | **Samsung の `Magician Launcher.app` の中**（`Contents` 以外に旧 PC の Desktop・Downloads・Documents・scan・会社の folder・メールの保存 file 1 つ〔約 4.1 GB〕・PDF 等）。6,722 file・約 10.2 GiB・更新 2011〜2026-01。作業員の名簿・雇用の書類など**個人情報を含む**。Desktop の中と会社の folder の中の同名の業務 folder 2 つは file 数がほぼ同じ（約 2,630・path と大きさの差 7 行）＝ほぼ重複 |
-| バックアップ領域 | 無い（`AI-Media-Backup` は未作成） |
+| バックアップ領域 | 2026-12-04 18:33 JST に作成（§7-3 の 4） |
 
 ### 7-2. 既存の退避データを守るための注意（Human）
 
@@ -112,6 +123,11 @@ Google Drive のストリーミングのキャッシュ（Windows は DriveFS）
    - 1 段ずつ lstat で解き、symlink・フォルダでない物・NFC と NFD で同じ名前が 2 つある場所は拒否（領域の外へ書かない）。作るのは `AI-Media-Backup/` と Drive で確かめた区分（直下 12・`07_案件別` の下 4・`_extra/en-generate-hub-data`・`_records`）と `_records/area.json` だけ。mkdir だけ・上書きなし
    - 前後で領域の外の全部の指紋（相対 path・大きさ・更新時刻の並びの hash）と直下の一覧を比べ、変われば NG。volume・形式・既存の物の指紋・作る物が plan と違えば確認コードが合わず止まる
 3. 2026-12-04 の plan：作る物 21（フォルダ 20＋`_records/area.json`）・確認コード `7b2450c1230d`（volume を差し直す・既存の物が変わる・構成が変わると変わる。実行前に plan をもう一度）
+4. **2026-12-04 18:33 JST 実施（Human 承認・確認コード `7b2450c1230d`）**：実行の直前の plan で同じコード・作る物 21 を確かめてから apply。21 個（フォルダ 20＋`_records/area.json`）を作成。
+   - apply は `legacy_changed_during_apply` を返したが誤報：macOS が exFAT で新しいフォルダの拡張属性（`com.apple.provenance`）を置くため、直下に AppleDouble の付属 file `._AI-Media-Backup` を自動で作り、それを「直下の新しい物」と数えた。領域の中にも各フォルダの `._*` ができる（領域の中なので無害）
+   - 旧データは不変：今の旧データ 3 件だけの指紋（全 file の相対 path・大きさ・更新時刻）で確認コードを計算し直すと `7b2450c1230d` に一致＝計画の時と 1 file も違わない。直下の 3 件（.app の中 6,722 file・10.2 GiB）はそのまま
+   - 道具の修正：`._<area>` だけを領域の付属として比べる対象から外した（旧データ側の `._*`・他の新しい直下の物は今までどおり NG）。試験に回帰の 1 件（計 13 件）。直した後の `inspect` は ok・領域 present・足りないフォルダ 0、`plan` は「作る物は無い」
+   - Human 決定（同日）：旧データは古い PC からの移行用（最新版は会社 PC と Dropbox）。内容の一致は未検証なので、削除・移動・改名・整理・上書きはしない。置き換え・削除は T7 の容量不足の時か、会社 PC の最新版の正式バックアップを作る段で別に検討。約 102 GiB の写しは保存元・転送方式・照合・復元の手順を確かめた後の別承認
 
 ### 7-4. 写しと照合（骨組みの後・別の承認）
 

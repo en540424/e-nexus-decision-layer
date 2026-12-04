@@ -20,6 +20,9 @@
 1. 既存の移行キットで repo・Skill・Hook を入れる（Windows：キット正本 §4-2・§4-2-1、Mac：`deploy/macos/MIGRATION.md`）
 2. `node scripts/device-node.mjs init --role <役割> [--replaces <旧の device_id>] --gdrive <形> --dropbox <形> [--work-root <abs>]… [--protected-root <abs>]…`
    - Windows の例：`--protected-root C:\AI-Media-Assets --protected-root <Dropbox の folder>`（DR ミラー・素材・課金台帳の置き場を守る場所に入れる）
+   - Windows の完全な例（2026-12-04 Windows 監査）：`node scripts/device-node.mjs init --role dev-primary --gdrive stream --gdrive-root "G:\" --dropbox online-only --dropbox-root "$env:USERPROFILE\Dropbox" --protected-root C:\AI-Media-Assets`（PowerShell の書き方。cmd なら `%USERPROFILE%`。会社 PC は `--role dev-standby`）。`--gdrive-root` は **`G:\` と末尾の `\` まで**書く（`G:` だけは「G ドライブの今の場所」の意味になる）。Drive の文字・Dropbox の場所が違う PC はエクスプローラーで見た実の場所を書く。書かないと doctor は Drive の場所と作業の場所の重なりを確かめられない
+   - 作業の一時の場所（scratch）を `%LOCALAPPDATA%`・`%TEMP%`（`AppData` の下）に置かない：policy が `AppData` を「決して触らない」にしているので doctor が `scratch_policy` で FAIL する。既定（`%USERPROFILE%\enexus-work\scratch`）のままにする
+   - Windows の実機は未試験：模擬は `tests/storage-windows-20261204.test.mjs`（lock を壊せない時の期限・置き換えの rename のやり直し）。junction・FAT・G:\ の stream での `statfs`・ino は実機で doctor の結果を見て確かめる
    - 既に node.json があれば作らない（device_id を替えない）。旧端末の node.json は写さない
 3. `node scripts/device-node.mjs doctor`：FAIL 0。WARN（クラウドの形が未記入・仮の基準・役割に無い常駐）は理由を読んで直す
 4. DR に入れるかは Human（入れるなら machineId は新しく付ける＝キット正本 §9-2）。会社 PC の cross-machine の実証はキット正本 §9-14 の残り

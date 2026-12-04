@@ -14,7 +14,8 @@ Vault の正本・開発ログへの反映は Mac から書けないので devlo
 2. この文書 §2 の「状態」と実物の一致：`node scripts/device-node.mjs doctor`・`node scripts/storage-guard.mjs status`・`node --test tests/storage-guard-20261204.test.mjs tests/claude-duet-intake-20261204.test.mjs`
 3. `node scripts/runtime-ops.mjs human`（duet-intake-connect・duet-intake-roundtrip・storage-guard-windows・office-pc-storage-baseline・t7-scope が済んだか）
 4. relay：`node ~/e-nexus-runtime/e-nexus-devlog-relay/kit/devlog-relay-sender.mjs status --fetch`（rejected・held が無いか）。**sent の封が Vault に入ったかは relay_id で Vault の origin/master を grep して確かめる**（§7-1：status の sent は「取り込み待ち」で、取り込み済みとは限らない）
-5. T7：`node scripts/t7-backup.mjs inspect`（読むだけ・`docs/storage-operations.md` §7）
+5. T7：`node scripts/t7-backup.mjs inspect`（読むだけ・`docs/storage-operations.md` §7）。2026-12-04 夜に骨組みを作成済み＝ok・present・足りない 0 が正
+6. §8 の表と Human 待ちを読んで続きから。**自動の再開は無い**（§8-3）：Human が `cd ~/e-nexus-runtime/e-nexus-decision-layer && claude --resume`（同じ会話）か、新しい session に上の引用を貼る
 
 ## 1. 2026-12-04 の Human 決定（発注）
 
@@ -119,3 +120,27 @@ Grok の撤去の順（`docs/claude-duet.md` §4 段 3 と §7 の C 区分。Du
 2. Claude Code が Mac の config を `config.DUET-ONLY.PROPOSAL.json` へ（前の config を残す・次の回 ok・Grok の鍵で 401）
 3. `docs/grok-bot.md` の頭に「退役」・台帳の grok-* を閉じる・Windows の app は Human
 戻し方：段 1 と同じコマンドで `--source grok-commander` を足し直す（鍵は新しく作られる）・Mac の config を前の file へ。Duet・共通の受け口（`intake.mjs`・Task Hub・Cloudflare）はどの段でも変えない
+
+## 8. 連続実行（2026-12-04 夜・Human 外出中の発注「残タスク連続実行・T7 骨組み作成承認」）
+
+### 8-1. 結果
+
+| # | 仕事 | 状態 | 根拠 |
+|---|---|---|---|
+| 1 | T7 の骨組み | **実機で完了** | 18:33 JST・確認コード `7b2450c1230d`（直前の plan で一致）。フォルダ 20＋`_records/area.json`。apply の NG は macOS の AppleDouble（`._AI-Media-Backup`）の誤報＝旧データだけの指紋で確認コードを計算し直して一致（1 file も不変）。道具を直し回帰の試験（`docs/storage-operations.md` §7-3 の 4） |
+| 2 | 開発進捗の参照 | **道具を実装・実データで dry-run**／有効化は Human | `task-intake-sync snapshot --dry-run yes [--progress-file <abs>]`（送らない・Keychain／本番の config／Vault の fetch に触らない）。件名の二重の守り `SUBJECT_DENY`（NFKC と幅の無い文字の除去の後に Trading Lab・LRP・カナの語・口座・IPv4／IPv6・MAC・mail・鍵の形・Secret の語・`.local`／`.lan`／`.ts.net`）＝当たれば件名を出さず `withheld` の件数。案 `mac-runtime-state/proposals/snapshot-progress-2026-12-04.json` で旅レートカメラ 5・祭礼運営 5・withheld 0。人の名前は正規表現で捕まえられない＝件名の頭で絞る project の選び方で守る |
+| 3 | Windows のキット | **模擬で仕上げ**／実機は未試験 | 監査で 7 点 → 直した：lock を壊せない時の無限の回り（修正前の code で試験が時間切れになることを確かめた）・置き換えの rename の win32 のやり直し・G:\ の数え・手順書（`--gdrive-root "G:\"`・PowerShell の書き方・AppData の下に scratch を置かない・hook の settings の見本）。残る未試験：junction・FAT・G:\ での statfs／ino・ACL（各 PC の doctor の結果で見る） |
+| 4 | GitHub の warn | 原因は確定・**Human の 1 行** | en-generate-hub の Mac の clone が 7 commit 遅れ・手元の変更 0。warn は設計どおり（7 日以上の差）。Claude Code の ff は Hook が拒む＝コードは変えない |
+| 5 | relay の未取り込み | **取り込みの順の一覧を用意** | 18:40 再照合（Vault origin e094be47）：53 封（新規 15・追記 38）。追記はどれも親の後ろ・親の欠け 0＝relay_id の順にそのまま取り込める。一覧 `mac-runtime-state/relay-ingest-manifest-2026-12-04.txt`（今日の封の本文にも） |
+| 6 | 統合の検証（実機・読むだけ） | 稼働 | doctor 正常終了・検収 H2〜H8 PASS・`task-hub verify-audit` OK 171 行・要確認は GitHub の 1 件だけ。Duet の写しは 5 分ごと（§7）。Jev の有料の呼び出し・hermes.task は出していない（承認の境界は変えていない） |
+| 7 | Grok の撤去の準備 | **案を作り直した** | 前の `config.DUET-ONLY.PROPOSAL.json` は写しの有効化の前の物＝当てると Duet の写しが止まった。今の config から grok-commander だけを外した案に（検証 OK・Duet と写しは今と同じ・前の案は `.superseded-20261204`・本番の config は不変） |
+| 8 | 回帰・監査 | 完了 | `npm test` 1,176 件（pass 1,171・skip 5・fail 0）・独立監査 1 回（8-2） |
+
+### 8-2. 独立監査（1 回・別の model の読み手）
+
+指摘 5 件 → 全部直して回帰の試験に：H1 `--dry-run` だけ（`--progress-file` なし）だと本番の config の `fetch_minutes` で Vault を fetch しえた → dry-run は常に fetch しない／M2 件名の守りの漏れ（全角・幅の無い文字・カナ・IPv6・`.lan`／`.ts.net`・`sk-ant-…`）→ 塞いだ／L3 誤って落とす件名（`secret-scan`・`証券コード` 等）は安全側として受け入れ（件数で分かる）／L4 T7 の `._<area>` を無条件に外していた → 普通の file・64 KiB 以下の時だけ／L5 lock の別の経路も期限を守る。T7 の領域の外へ書けない・dry-run が鍵を読まない・循環の import が無いことは監査で確認済み。
+
+### 8-3. 自動の再開
+
+既存の仕組み（`claude --bg`・dev-session・reboot-check・Task Hub・Hermes・storage-guard の hook・LaunchAgent）に、Claude Code の作業を無人で再開する物は無い。作ることも規則が禁じる（`docs/dev-session.md`「再起動の後の自動の再開は…作らない」・`docs/claude-duet.md`「Duet から Claude Code を自動で起動する経路は作らない」）。**再開は Human の 1 行**：`claude --resume`（同じ会話）・`claude agents` → `claude attach <id>`（`--bg` の失敗）・新しい session に §0 の引用。再起動の後は `node scripts/reboot-check.mjs`。利用の上限・context の上限の特別な扱いは無い（再開の地点はこの §8 と台帳）。
+

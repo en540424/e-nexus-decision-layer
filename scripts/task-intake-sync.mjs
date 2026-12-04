@@ -5,6 +5,8 @@
  *   node scripts/task-intake-sync.mjs pull --inbox <dir> [--channel vps-intake] [--max 50]
  *   node scripts/task-intake-sync.mjs push --outbox <dir> --sent <dir> [--channel vps-intake]
  *   node scripts/task-intake-sync.mjs snapshot --store <dir> [--channel vps-intake]   状態の写しを結果の板へ（2026-12-04・config.snapshot.enabled の時だけ。無ければ disabled・exit 0）
+ *   node scripts/task-intake-sync.mjs snapshot --store <dir> --dry-run yes [--progress-file <abs.json>]   送らずに、送る予定の写しを表示するだけ（Keychain・VPS に触らない。
+ *       --progress-file は config.snapshot.progress の案を本番の config を変えずに試す・Vault の fetch はしない・2026-12-04）
  *   node scripts/task-intake-sync.mjs snapshot --store <dir> --retract yes         VPS に残った写しを中身の無い印で上書き（写しを止める・進捗を外す時。config.snapshot.sources の組）
  *
  * URL と channel の鍵は Keychain（E-NEXUS/edl/task-intake-url・E-NEXUS/edl/task-intake-<channel>。入れるのは Human）だけから読む。
@@ -52,11 +54,15 @@ export async function runSync({ argv, keychain = readKeychain, fetchImpl, now = 
   if (command === 'pull' && !opts.inbox) return { code: 'usage', exit: 2 };
   if (command === 'push' && (!opts.outbox || !opts.sent)) return { code: 'usage', exit: 2 };
   if (command === 'snapshot' && !opts.store) return { code: 'usage', exit: 2 };
+  // 送らない確かめ：--dry-run yes だけ。--progress-file（絶対 path の JSON＝config.snapshot.progress の案）は dry-run の時だけ・本番の config は変えない
+  if (opts['dry-run'] !== undefined && (command !== 'snapshot' || opts['dry-run'] !== 'yes' || opts.retract === 'yes')) return { code: 'usage', exit: 2 };
+  if (opts['progress-file'] !== undefined && (opts['dry-run'] !== 'yes' || !path.isAbsolute(opts['progress-file']))) return { code: 'usage', exit: 2 };
   // 写しは鍵を読む前に作る（休眠なら Keychain に触らない）
   let snaps = null;
   if (command === 'snapshot') {
-    try { snaps = await (buildSnapshotsImpl ?? defaultBuildSnapshots)(path.resolve(opts.store), channel, now(), opts.retract === 'yes'); } catch (e) { return { code: 'snapshot_build_failed', exit: 1, reason: String(e?.code ?? e?.message ?? '').slice(0, 60) }; }
+    try { snaps = await (buildSnapshotsImpl ?? defaultBuildSnapshots)(path.resolve(opts.store), channel, now(), opts.retract === 'yes', opts['dry-run'] === 'yes' ? { progressFile: opts['progress-file'] ?? null } : null); } catch (e) { return { code: 'snapshot_build_failed', exit: 1, reason: String(e?.code ?? e?.message ?? '').slice(0, 60) }; }
     if (snaps === null) return { code: 'disabled', exit: 0 };
+    if (opts['dry-run'] === 'yes') return { code: 'dry_run', exit: 0, snapshots: snaps }; // 鍵を読む前に返す＝送らない
   }
   const baseUrl = keychain(KEYCHAIN_URL);
   const keyHex = keychain(keychainKeyTarget(channel));
@@ -106,17 +112,25 @@ export async function runSync({ argv, keychain = readKeychain, fetchImpl, now = 
 }
 
 /** 本番の写し：store の config・台帳・Gateway（in-process の rules）で作る。config.snapshot が無効なら null */
-async function defaultBuildSnapshots(store, channel, now, retract = false) {
+async function defaultBuildSnapshots(store, channel, now, retract = false, preview = null) {
   const { readFileSync } = await import('node:fs');
   const { createPolicy, loadCatalog, validateConfig } = await import('./lib/task-hub/policy.mjs');
   const { openStore } = await import('./lib/task-hub/store.mjs');
   const { buildRetractions, buildSnapshots } = await import('./lib/task-hub/snapshot.mjs');
   const raw = JSON.parse(readFileSync(path.join(store, 'config.json'), 'utf8'));
   if (retract) { const r = buildRetractions({ config: validateConfig(raw), now }); return r.length ? r : null; }
+  // 確かめ（dry-run）は Vault の fetch をしない：本番の config の fetch_minutes も外す（監査 2026-12-04 H1）
+  if (preview && raw?.snapshot?.progress) delete raw.snapshot.progress.fetch_minutes;
+  if (preview?.progressFile) {
+    // 案の確かめ：写しの設定は案の progress に差し替え・Vault の fetch はしない（今の追跡の ref を読むだけ）
+    const progress = JSON.parse(readFileSync(preview.progressFile, 'utf8'));
+    delete progress.fetch_minutes;
+    raw.snapshot = { ...(raw.snapshot ?? {}), enabled: true, progress };
+  }
   if (raw?.snapshot?.enabled !== true) return null;
   const config = validateConfig(raw);
   const policy = createPolicy({ catalog: loadCatalog(), config });
-  return buildSnapshots({ store: openStore(store, { now: () => now }), config, policy, now, channel, attemptFile: path.join(store, 'snapshot-vault-fetch.attempt') });
+  return buildSnapshots({ store: openStore(store, { now: () => now }), config, policy, now, channel, attemptFile: preview ? null : path.join(store, 'snapshot-vault-fetch.attempt') });
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);

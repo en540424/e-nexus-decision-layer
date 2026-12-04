@@ -28,7 +28,7 @@ export const SESSION_SCHEMA = 'enexus-storage-session-v1';
 export const SID_RE = /^[a-z0-9][a-z0-9._-]{2,126}[a-z0-9]$/;
 const GIB = 1024 ** 3;
 const PRESERVE_METHODS = Object.freeze(['git-pushed', 'relay-sent', 'rclone-check', 'size-hash-match', 'cloud-client-synced', 'manual-human']);
-const LOCK_WAIT_MS = 30_000;
+const LOCK_WAIT_MS = Math.min(30_000, Math.max(200, Number(process.env.EDL_SG_LOCK_WAIT_MS) || 30_000)); // env は試験用（短くするだけ・30 秒より長くはしない）
 const LOCK_STALE_MS = 2 * 60_000; // lock は 1 件の確かめ・名前の替えの間だけ持つ（短い）
 const LOCK_HARD_MS = 30 * 60_000; // pid が別の process に使い回されても、これより古い lock は壊す
 const TRASH_PREFIX = '.sg-trash-';
@@ -100,13 +100,19 @@ function withLock(L, fn) {
           try { got = JSON.parse(readFileSync(join(moved, 'owner'), 'utf8')); } catch { /* 持ち主の file が無い lock */ }
           if ((got?.token ?? null) !== (owner?.token ?? null)) {
             try { renameSync(moved, L.lock); } catch { /* 戻せない＝その間に別の lock ができた。替えた物は消さずに残す */ }
+            if (Date.now() > until) throw Object.assign(new Error('ledger is busy'), { code: 'ledger_busy' }); // ここも期限を守る（監査 2026-12-04 L5）
             sleepSync(50);
             continue;
           }
           rmSync(moved, { recursive: true, force: true });
           continue;
         }
-      } catch { continue; }
+      } catch {
+        // 壊せない（Windows で anti-virus・索引・同期の client が lock を握って rename が EPERM 等）。待ちの期限を守る＝回り続けない（2026-12-04 Windows 監査）
+        if (Date.now() > until) throw Object.assign(new Error('ledger is busy'), { code: 'ledger_busy' });
+        sleepSync(50);
+        continue;
+      }
       if (Date.now() > until) throw Object.assign(new Error('ledger is busy'), { code: 'ledger_busy' });
       sleepSync(50);
     }
@@ -122,7 +128,17 @@ function withLock(L, fn) {
 function writeAtomic(file, obj) {
   const tmp = `${file}.tmp-${process.pid}-${randomBytes(3).toString('hex')}`;
   writeFileSync(tmp, `${JSON.stringify(obj, null, 2)}\n`, { mode: 0o600 });
-  renameSync(tmp, file);
+  renameOver(tmp, file);
+}
+
+/** 置き換えの rename。Windows では読み手・anti-virus・同期の client が開いている間は EPERM／EACCES／EBUSY になる＝短く数回だけやり直す（それでも駄目なら投げる） */
+export function renameOver(from, to, { platform = process.platform, rename = renameSync, tries = 5 } = {}) {
+  for (let i = 1; ; i += 1) {
+    try { return rename(from, to); } catch (e) {
+      if (platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(e.code) || i >= tries) throw e;
+      sleepSync(50 * i);
+    }
+  }
 }
 
 function journal(L, event, fields, now) {
