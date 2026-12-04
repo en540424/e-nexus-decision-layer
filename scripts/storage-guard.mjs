@@ -198,7 +198,7 @@ export async function main(argv = process.argv.slice(2), { now = new Date(), nod
         out(a, r, [
           `${r.already_finished ? '既に終了済み（前回の報告）' : r.dry_run ? '計画だけ（消していない）' : '終了'}：session ${r.session}${r.recovered ? '（途中で終わった session の片づけ）' : ''}`,
           `空き ${r.free_before_gib} → ${r.free_after_gib} GiB・片づけ ${r.deleted.length} 件 ${r.deleted_gib} GiB`,
-          ...r.deleted.map((d) => `  消す${r.dry_run ? '予定' : 'した'}: ${sp(d.path)}（${d.gib} GiB）`),
+          ...r.deleted.map((d) => `  ${r.dry_run ? '消す予定' : '消した'}: ${sp(d.path)}（${d.gib} GiB）`),
           ...r.kept.map((k) => `  残す: ${sp(k.path)}（${k.reason}）`),
           ...r.needs_human.map((k) => `  Human の判断: ${sp(k.path)}（${k.kind}・${k.reason}）`),
           ...r.failed.map((k) => `  失敗（次回やり直す）: ${sp(k.path)}（${k.code}）`),
