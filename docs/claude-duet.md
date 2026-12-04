@@ -145,7 +145,7 @@ Duet → `submit_task` → VPS に預ける → **Mac が 5 分ごとに取り�
 | B 短い安全な処理 | `note.record`（ai_check）・`report.morning` 等の無人の intent | 今は `submit_task`（次の回・最大約 5 分）。1 回の会話で終えるには Mac が早く取りに行く必要がある＝回の間隔を短くする（LaunchAgent の変更＝Human）か常駐の待ち受け（新しい常駐＝Human）。どちらも未実施 |
 | C 長い・承認の要る仕事 | `hermes.task`・file の変更・開発・deploy | 今のまま（毎回 Mac の端末で Human の承認）。同期の実行にしない |
 
-### 8-3. 状態の写し（実装済み・既定は無効）
+### 8-3. 状態の写し（実装済み・2026-12-04 08:18Z に本番で有効：duet-commander の e-nexus／e-step・進捗なし）
 
 - Mac：`scripts/lib/task-hub/snapshot.mjs`。中身は既存の handler（`status.query` の detail・`task.status` の 4 つの一覧）を**その依頼元・その business の task として呼んだ結果だけ**で、`policy.classify` が auto と言った intent だけを入れる（依頼で取れる範囲を超えない）。他の依頼元の task は入らない
 - 鮮度：`built_at`（写しを作った時刻）・`runtime.generated_at` と `generated_age_min`（監視の要約の時刻と古さ）・`cycle.at`・本文の注意書き（リアルタイムではない・時刻と古さを必ず伝える）
