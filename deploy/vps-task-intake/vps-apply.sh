@@ -147,9 +147,15 @@ AFTER="$(pids)"; AFTER_C="$(containers)"
 echo "OK 既存の service と container は変わっていません"
 if [ "$do_intake" = 1 ] || [ -n "$source_id" ] || [ -n "$remove_id" ]; then
   port="$(sed -n 's/^TASK_INTAKE_PORT=//p' /etc/e-nexus/task-intake.env)"
-  c1="$(curl -s -o /dev/null -m 5 -w '%{http_code}' -X POST "http://127.0.0.1:$port/mcp" || true)"
-  c2="$(curl -s -o /dev/null -m 5 -w '%{http_code}' "http://127.0.0.1:$port/" || true)"
-  echo "check intake：鍵なし POST /mcp=$c1（401 が正）・GET /=$c2（404 が正）・port=$port"
+  # add-source・set-scope・remove-source は再起動の直後に戻る（起動を待たない）ので、待ち受けるまで最大 20 秒待つ（2026-12-04：000 の誤った NG）
+  c1=; c2=
+  for _ in $(seq 1 20); do
+    c1="$(curl -s -o /dev/null -m 5 -w '%{http_code}' -X POST "http://127.0.0.1:$port/mcp" || true)"
+    c2="$(curl -s -o /dev/null -m 5 -w '%{http_code}' "http://127.0.0.1:$port/" || true)"
+    [ "$c1" = 000 ] || [ "$c2" = 000 ] || break
+    sleep 1
+  done
+  echo "check intake：鍵なし POST /mcp=${c1}（401 が正）・GET /=${c2}（404 が正）・port=${port}"
   [ "$c1" = 401 ] && [ "$c2" = 404 ] || { echo "NG intake の応答" >&2; exit 1; }
 fi
 echo "RESULT OK"
