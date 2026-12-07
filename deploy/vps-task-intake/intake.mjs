@@ -47,6 +47,9 @@ export const LIMITS = Object.freeze({
   status_body_bytes: 1024 * 1024, // 状態 20 件 × 16KiB の本文（JSON の escape で最大 2 倍）が入る大きさ。署名の検査の前に時刻で絞る
   summary_chars: 200,
   batch_requests: 10,
+  wait_max_sec: 20, // get_task_status の wait_seconds の上限（2026-12-07・P1）。claude.ai の connector・Cloudflare の時間切れより十分短く
+  waits_per_source: 3, // 同時に待たせる get_task_status の数（source ごと・全体）。越えたら待たずに今の状態を返す
+  waits_total: 10,
 });
 export const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze(['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']);
 const SERVER_INFO = Object.freeze({ name: 'e-nexus-task-intake', version: '0.1.0' });
@@ -64,7 +67,8 @@ const defaultLog = (code, extra = {}) => { process.stderr.write(`${JSON.stringif
 
 export const CAPABILITIES_TEXT = [
   'E-NEXUS Task Intake. Tasks you submit are stored here; nothing is executed on this server.',
-  'A private machine picks them up about every 5 minutes and applies its own policy: read-only and record-only intents (for example status.query, task.status, vault.search, vault.read, dropbox.search) then run there automatically, and the result appears in get_task_status, usually within 5-10 minutes.',
+  'A private machine picks them up regularly (normally within 1-5 minutes; while a task is still "received", get_task_status shows last_pickup_at = when the machine last picked up tasks) and applies its own policy: read-only and record-only intents (for example status.query, task.status, vault.search, vault.read, dropbox.search) then run there automatically.',
+  'After submit_task, call get_task_status with wait_seconds 20: it returns as soon as the task finishes or after 20 seconds. Repeat a few times. If it is still not finished, tell the user plainly that the task is still in progress, give the task_ref, and check again later. Never present a result, or say the task is done, before state is "succeeded".',
   'Other intents (for example hermes.task) wait for a human to approve them on that machine; get_task_status shows "awaiting_approval" until then. The snapshot (get_status_snapshot or get_task_status task_ref "snapshot.<business>") lists each intent with runs: "automatically" or "after_human_approval_on_the_mac", plus its params usage.',
   'Destructive or irreversible operations (deleting data, spending money, deploying, publishing, sending messages to third parties) are never executed automatically, and approvals are never given through this interface.',
   'Tools: get_status_snapshot (read the latest saved status of the private machine for one business in a single call: no task, no waiting), submit_task (propose a task with a stable idempotency_key), get_task_status (look up your own task by task_ref), list_capabilities.',
@@ -84,7 +88,7 @@ export const TOOLS = Object.freeze([
   {
     name: 'submit_task',
     title: 'Submit a task proposal',
-    description: 'Submit a task. It is stored here and picked up by a private machine about every 5 minutes: read-only intents then run automatically there, others wait for human approval on that machine. Resubmitting the same idempotency_key returns the existing task_ref. Call list_capabilities to see which intents and businesses your key may use. The result arrives later (usually 5-10 minutes): poll get_task_status with the task_ref.',
+    description: 'Submit a task. It is stored here and picked up by a private machine (normally within 1-5 minutes): read-only intents then run automatically there, others wait for human approval on that machine. Resubmitting the same idempotency_key returns the existing task_ref (never submit the same request again under a new key while it is still in progress). Call list_capabilities to see which intents and businesses your key may use. The result arrives later: call get_task_status with the task_ref and wait_seconds 20, and repeat a few times.',
     inputSchema: {
       type: 'object',
       required: ['idempotency_key', 'business', 'intent'],
@@ -101,8 +105,8 @@ export const TOOLS = Object.freeze([
   {
     name: 'get_task_status',
     title: 'Get task status',
-    description: 'Look up the status of a task you submitted, by task_ref. Returns state "unknown" if there is none. On state "rejected" or "failed", result.code is the reason and result.hint (when present) states the expected params. result.next (also on "awaiting_approval") says who acts (requester, human or wait) and whether to resubmit (new_key, later or no).',
-    inputSchema: { type: 'object', required: ['task_ref'], properties: { task_ref: { type: 'string' } } },
+    description: 'Look up the status of a task you submitted, by task_ref. With wait_seconds (1-20) it waits until the task finishes or needs approval, or until that many seconds pass, then returns. state "received" means the private machine has not picked it up yet (see last_pickup_at and next); "queued" or "running" means it is being processed; only "succeeded" carries the result. Returns state "unknown" if there is none. On state "rejected" or "failed", result.code is the reason and result.hint (when present) states the expected params. next / result.next says who acts (requester, human or wait) and whether to resubmit (new_key, later or no).',
+    inputSchema: { type: 'object', required: ['task_ref'], properties: { task_ref: { type: 'string' }, wait_seconds: { type: 'integer', minimum: 0, maximum: 20, description: 'Optional. Wait up to this many seconds for the task to finish before answering (default 0 = answer now).' } } },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
@@ -325,8 +329,54 @@ export function startIntake({ channelKey, channel, sources, stateDir, port = 879
   function statusOf(source, ref) {
     const e = st.board.get(`${source}\n${ref}`);
     if (e) return { task_ref: ref, state: e.status.state, updated_at: e.status.updated_at, result: e.result };
-    if (st.seen.has(`${source}\n${ref}`)) return { task_ref: ref, state: 'received' };
+    if (st.seen.has(`${source}\n${ref}`)) {
+      // 列に残っている＝まだ取りに来ていない。列に無い＝取りに来た後で、結果（状態）がまだ届いていない
+      const inQueue = st.queue.some((w) => w.ref === ref && w.record.source === source);
+      if (!inQueue) return { task_ref: ref, state: 'received', picked_up: true, next: { who: 'wait', retry: 'no', text: 'Picked up by the private machine; its status has not arrived yet. Call get_task_status again with wait_seconds 20; do not resubmit.' } };
+      return { task_ref: ref, state: 'received', picked_up: false, ...pickupInfo(clock()) };
+    }
     return { task_ref: ref, state: 'unknown' };
+  }
+
+  /**
+   * まだ Mac が取りに来ていない依頼（received）に、Mac が最後に取りに来た時刻を添える（2026-12-07・P1）。
+   * 時刻は /pull の署名済みの x-edl-ts（Mac の時計・ずれは skew_ms 以内）。来たことが無ければ null
+   */
+  function pickupInfo(now) {
+    const last = Number.isSafeInteger(st.mac.pull) && st.mac.pull > 0 ? st.mac.pull : null;
+    const age = last === null ? null : Math.max(0, Math.round((now - last) / 1000));
+    const late = age === null || age > 15 * 60;
+    return {
+      last_pickup_at: last === null ? null : new Date(last).toISOString(),
+      last_pickup_age_seconds: age,
+      next: late
+        ? { who: 'wait', retry: 'no', text: 'The private machine has not picked up tasks for a while (it may be offline or busy). Tell the user the task is waiting with its task_ref; do not resubmit. Check again later.' }
+        : { who: 'wait', retry: 'no', text: 'Not picked up yet. Call get_task_status again with wait_seconds 20; do not resubmit.' },
+    };
+  }
+
+  // get_task_status の wait_seconds（2026-12-07・P1）：終わる（succeeded・failed・rejected 等）か承認待ちになるまで、または時間まで待つ
+  const WAITING_STATES = new Set(['received', 'queued', 'running', 'retry_wait']);
+  const waiting = new Map();
+  let waitingTotal = 0;
+  async function statusWaiting(source, ref, seconds, gone = () => false) {
+    const n = waiting.get(source) ?? 0;
+    if (!(seconds > 0) || n >= L.waits_per_source || waitingTotal >= L.waits_total) return statusOf(source, ref);
+    waiting.set(source, n + 1);
+    waitingTotal += 1;
+    try {
+      const end = clock() + seconds * 1000;
+      let s = statusOf(source, ref);
+      while (WAITING_STATES.has(s.state) && clock() < end && !gone()) { // 相手が切ったら枠をすぐ返す（監査 L-3）
+        await new Promise((r) => { setTimeout(r, Math.min(1000, Math.max(50, end - clock()))).unref?.(); });
+        s = statusOf(source, ref);
+      }
+      return s;
+    } finally {
+      waitingTotal -= 1;
+      const m = (waiting.get(source) ?? 1) - 1;
+      if (m > 0) waiting.set(source, m); else waiting.delete(source);
+    }
   }
 
   function submit(source, args, now) {
@@ -349,7 +399,7 @@ export function startIntake({ channelKey, channel, sources, stateDir, port = 879
     return toolResult({ accepted: true, task_ref: built.ref, state: 'received' });
   }
 
-  function callTool(source, name, args, now) {
+  async function callTool(source, name, args, now, gone) {
     if (!hit(callHits, source, now, L.calls_per_hour)) return toolError('rate_limited');
     if (name === 'submit_task') {
       if (!hit(submitHits, source, now, L.submit_per_hour)) return toolError('rate_limited');
@@ -360,7 +410,9 @@ export function startIntake({ channelKey, channel, sources, stateDir, port = 879
       if (typeof ref !== 'string' || !TASK_REF_RE.test(ref)) return toolError('invalid_task_ref');
       // 写しの参照は get_status_snapshot と同じ（その鍵の business だけ・VPS の時計の鮮度つき）＝business の制限を迂回させない（2026-12-04 監査 1）
       if (ref.toLowerCase().startsWith(SNAPSHOT_PREFIX)) return toolResult(snapshotOf(source, ref.slice(SNAPSHOT_PREFIX.length), now));
-      return toolResult(statusOf(source, ref));
+      const w = args?.wait_seconds;
+      if (w !== undefined && w !== null && !(Number.isInteger(w) && w >= 0 && w <= L.wait_max_sec)) return toolError('invalid_wait_seconds');
+      return toolResult(w ? await statusWaiting(source, ref, w, gone) : statusOf(source, ref));
     }
     if (name === 'list_capabilities') return { content: [{ type: 'text', text: capabilitiesText(srcMap.get(source)) }] };
     if (name === 'get_status_snapshot') return toolResult(snapshotOf(source, args?.business, now));
@@ -388,7 +440,7 @@ export function startIntake({ channelKey, channel, sources, stateDir, port = 879
   }
 
   /** JSON-RPC の 1 message → response（notification・応答は undefined） */
-  function rpc(msg, source, now) {
+  async function rpc(msg, source, now, gone) {
     const isRequest = msg && typeof msg === 'object' && !Array.isArray(msg) && msg.id !== undefined && msg.id !== null;
     if (!msg || typeof msg !== 'object' || Array.isArray(msg) || msg.jsonrpc !== '2.0') return isRequest ? { jsonrpc: '2.0', id: msg.id, error: { code: -32600, message: 'Invalid Request' } } : { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } };
     if (typeof msg.method !== 'string') return undefined; // クライアントからの応答など
@@ -399,14 +451,14 @@ export function startIntake({ channelKey, channel, sources, stateDir, port = 879
       case 'initialize': {
         const requested = msg.params?.protocolVersion;
         const protocolVersion = SUPPORTED_PROTOCOL_VERSIONS.includes(requested) ? requested : SUPPORTED_PROTOCOL_VERSIONS[0];
-        return reply({ protocolVersion, capabilities: { tools: {} }, serverInfo: SERVER_INFO, instructions: 'Nothing is executed on this server. A private machine picks up submitted tasks about every 5 minutes: read-only intents run there automatically, others wait for a human approval on that machine. Call list_capabilities first; for status questions read the snapshot.' });
+        return reply({ protocolVersion, capabilities: { tools: {} }, serverInfo: SERVER_INFO, instructions: 'Nothing is executed on this server. A private machine picks up submitted tasks regularly (normally within 1-5 minutes): read-only intents run there automatically, others wait for a human approval on that machine. Call list_capabilities first; for status questions read the snapshot. After submit_task, call get_task_status with wait_seconds 20 (repeat a few times); never present a result before state is "succeeded".' });
       }
       case 'ping': return reply({});
       case 'tools/list': return reply({ tools: TOOLS });
       case 'tools/call': {
         const name = msg.params?.name;
         if (typeof name !== 'string') return fail(-32602, 'Invalid params');
-        const r = callTool(source, name, msg.params?.arguments ?? {}, now);
+        const r = await callTool(source, name, msg.params?.arguments ?? {}, now, gone);
         return r ? reply(r) : fail(-32602, 'Unknown tool');
       }
       default: return fail(-32601, 'Method not found');
@@ -453,12 +505,15 @@ export function startIntake({ channelKey, channel, sources, stateDir, port = 879
       let msg;
       try { msg = JSON.parse(raw.toString('utf8')); } catch { return json(400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }); }
       sweep(now);
+      const gone = () => res.destroyed || res.writableEnded || Boolean(res.socket?.destroyed);
       if (Array.isArray(msg)) {
         if (msg.length === 0 || msg.length > L.batch_requests) return json(400, { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } });
-        const out = msg.map((m) => rpc(m, source, now)).filter((r) => r !== undefined);
+        const out = (await Promise.all(msg.map((m) => rpc(m, source, now, gone)))).filter((r) => r !== undefined);
+        if (gone()) return undefined; // 待っている間に相手が切った（監査 L-3）
         return out.length ? json(200, out) : res.writeHead(202, { connection: 'close' }).end();
       }
-      const out = rpc(msg, source, now);
+      const out = await rpc(msg, source, now, gone);
+      if (gone()) return undefined; // 待っている間に相手が切った
       return out === undefined ? res.writeHead(202, { connection: 'close' }).end() : json(200, out);
     }
 

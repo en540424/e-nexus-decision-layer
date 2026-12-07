@@ -31,7 +31,7 @@ import { collectHermesResults } from './lib/task-hub/hermes-results.mjs';
 import { ingestInbox, submitLocal } from './lib/task-hub/intake.mjs';
 import { createPolicy, loadCatalog, loadLocalConfig } from './lib/task-hub/policy.mjs';
 import { readSmallFile } from './lib/task-hub/safe-read.mjs';
-import { runOnce } from './lib/task-hub/runner.mjs';
+import { quickEligible, runOnce } from './lib/task-hub/runner.mjs';
 import { RUN_LOCK_MAX_AGE_MS, TASK_ID_RE, openStore } from './lib/task-hub/store.mjs';
 import { ID_RE, STATES } from './lib/task-hub/wire.mjs';
 
@@ -47,6 +47,7 @@ export function parse(argv) {
   const map = { '--store': 'store', '--config': 'config', '--inbox': 'inbox', '--file': 'file', '--state': 'state', '--business': 'business', '--confirm': 'confirm', '--max': 'max', '--budget': 'budget' };
   for (let i = 1; i < argv.length; i += 1) {
     const k = argv[i];
+    if (k === '--quick') { a.quick = true; continue; } // run だけ：quick 回（承認の要らない短い task だけ・2026-12-07）
     if (map[k]) {
       if (argv[i + 1] === undefined) throw new Error(`${k} needs a value`);
       a[map[k]] = argv[i + 1];
@@ -61,6 +62,7 @@ export function validate(a) {
   if (!COMMANDS.includes(a.command)) e.push(`command must be ${COMMANDS.join('|')}`);
   if (['show', 'approve', 'reject', 'dismiss'].includes(a.command) && !TASK_ID_RE.test(a.positional[0] ?? '')) e.push(`${a.command} needs a task id`);
   if (['approve', 'reject', 'dismiss'].includes(a.command) && !/^[0-9a-f]{12}$/.test(a.confirm ?? '')) e.push('--confirm needs the 12 hex digits shown by show');
+  if (a.quick && a.command !== 'run') e.push('--quick is only for run');
   if (a.command === 'intake' && !a.inbox) e.push('intake needs --inbox');
   if (a.command === 'submit' && !a.file) e.push('submit needs --file');
   if (a.state !== undefined && !STATES.includes(a.state)) e.push('--state is not a known state');
@@ -187,7 +189,7 @@ export async function main(argv, { out = (s) => console.log(s), err = (s) => con
     case 'run': {
       const p = needPolicy();
       if (!p) return 1;
-      const r = await runOnce({ store, policy: p, handlers: HANDLERS, config: { ...p.config, services: businessServices(p.config) }, now: clock, maxTasks: Number(a.max ?? 10), budgetMs: a.budget === undefined ? null : Number(a.budget) * 1000 });
+      const r = await runOnce({ store, policy: p, handlers: HANDLERS, config: { ...p.config, services: businessServices(p.config) }, now: clock, maxTasks: Number(a.max ?? 10), budgetMs: a.budget === undefined ? null : Number(a.budget) * 1000, only: a.quick ? quickEligible : null });
       if (r.skipped) out(`実行しない（${r.skipped}${r.skipped === 'paused' ? `：${store.pauseCode() ?? ''}` : ''}）`);
       for (const x of r.recovered) out(`復旧 ${x.task_id} → ${x.state}`);
       for (const x of r.ran) out(`${x.task_id} → ${x.state}${x.code ? ` (${x.code})` : ''}`);

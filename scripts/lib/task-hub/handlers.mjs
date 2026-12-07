@@ -20,6 +20,7 @@ import { fail, HandlerError } from './handler-error.mjs';
 import { nextStepOf, nextStepsFor } from './next-step.mjs';
 import { BUSINESS_HANDLERS } from './business-handlers.mjs';
 import { VAULT_HANDLERS } from './vault-handlers.mjs';
+import { FILE_HANDLERS } from './file-handlers.mjs';
 import { hostMetrics } from '../host-metrics.mjs';
 
 export { fail, HandlerError };
@@ -88,7 +89,7 @@ const statusQuery = ({ task, store, config, now }) => {
   if (r.ok) for (const [k, v] of Object.entries(r.brief.sections ?? {})) if (/^[a-z_]{1,20}$/.test(k) && LEVELS.has(v?.level)) sections[k] = v.level;
   const cycle = readJsonSafe(store.path('cycle-last.json'), 4096);
   // 機能ごとの回路遮断（runner・2026-11-18）で止めている機能の名前だけ（Dropbox の資格情報・障害が続いた時。理由・時刻は返さない）
-  const suspended = ['dropbox', 'vault'].filter((g) => { const u = store.groupBreaker(g).until; return u && Date.parse(u) > now; });
+  const suspended = ['dropbox', 'vault', 'files'].filter((g) => { const u = store.groupBreaker(g).until; return u && Date.parse(u) > now; });
   // Mac mini 本体の計測（2026-12-07・config.host_metrics.enabled の時だけ・4 分以内の計測は使い回す・数値と水準だけ）
   const host = config.host_metrics?.enabled === true ? hostMetrics({ dir: path.dirname(store.path('cycle-last.json')), now }) : undefined;
   if (host) host.age_min = Math.max(0, Math.round((now - Date.parse(host.collected_at)) / 60_000));
@@ -336,4 +337,5 @@ export const HANDLERS = Object.freeze({
   'hermes.task': { resumable: false, run: hermesTask }, // 外へ渡す：途中で止まったら二度書かない（Human が見る）
   ...BUSINESS_HANDLERS,
   ...VAULT_HANDLERS, // 2026-12-07：Vault を読むだけ（origin/master・config.vault の範囲）
+  ...FILE_HANDLERS, // 2026-12-07：Mac の許可した folder を読む・AI 作業領域へ下書き（config.files の範囲）
 });

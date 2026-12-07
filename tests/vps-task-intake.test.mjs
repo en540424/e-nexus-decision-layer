@@ -1062,3 +1062,112 @@ test('E2E（2026-11-24）：business_intents で読むだけに絞った busines
     await cleanup(env);
   }
 });
+
+// ---- 2026-12-07・P1：get_task_status の wait_seconds と、まだ取りに来ていない依頼の last_pickup_at ----
+test('received：取りに来る前は picked_up:false と last_pickup_at（来たことが無ければ null・止まって見えれば注意の next）', async () => {
+  const env = await boot();
+  try {
+    await tool(env, BOT_A, 'submit_task', submitArgs(901));
+    let s = (await tool(env, BOT_A, 'get_task_status', { task_ref: 'task-0901-abcd' })).data;
+    assert.equal(s.state, 'received');
+    assert.equal(s.picked_up, false);
+    assert.equal(s.last_pickup_at, null);
+    assert.match(s.next.text, /has not picked up tasks for a while/);
+    // 別の依頼で Mac が来た後（この依頼は列の先頭から外れない＝max=1 で 1 件だけ読ませる）
+    await tool(env, BOT_A, 'submit_task', submitArgs(902));
+    assert.equal((await macPull(env, {}, '?max=1')).status, 200);
+    s = (await tool(env, BOT_A, 'get_task_status', { task_ref: 'task-0902-abcd' })).data;
+    assert.equal(s.picked_up, false);
+    assert.equal(typeof s.last_pickup_at, 'string');
+    assert.ok(s.last_pickup_age_seconds >= 0 && s.last_pickup_age_seconds < 60);
+    assert.match(s.next.text, /Not picked up yet/);
+    // 取りに来て ack された依頼は picked_up:true（状態はまだ）
+    const { records } = await (await macPull(env)).json();
+    await macAck(env, records.map((r) => r.nonce));
+    s = (await tool(env, BOT_A, 'get_task_status', { task_ref: 'task-0901-abcd' })).data;
+    assert.equal(s.state, 'received');
+    assert.equal(s.picked_up, true);
+    // 長く来ない（15 分超）＝止まって見える
+    env.clock.t += 16 * 60_000;
+    await tool(env, BOT_A, 'submit_task', submitArgs(903));
+    s = (await tool(env, BOT_A, 'get_task_status', { task_ref: 'task-0903-abcd' })).data;
+    assert.match(s.next.text, /has not picked up tasks for a while/);
+  } finally { await cleanup(env); }
+});
+
+test('wait_seconds：結果が届けばすぐ返す・届かなければ時間で返す・範囲外は invalid_wait_seconds・他の source の結果は見えない', async () => {
+  const env = await boot();
+  try {
+    await tool(env, BOT_A, 'submit_task', submitArgs(911));
+    const ref = 'task-0911-abcd';
+    const t0 = Date.now();
+    const waitP = tool(env, BOT_A, 'get_task_status', { task_ref: ref, wait_seconds: 10 });
+    await new Promise((r) => setTimeout(r, 300));
+    const res = await macStatus(env, [status(ref, 'bot-front', 'succeeded', env.clock.t, { summary: 'done' })]);
+    assert.equal(res.status, 200);
+    const s = (await waitP).data;
+    assert.equal(s.state, 'succeeded');
+    assert.ok(Date.now() - t0 < 5_000, '届いたら待ち切らずに返す');
+
+    // 届かない：VPS の時計で時間が過ぎたら received のまま返す
+    await tool(env, BOT_A, 'submit_task', submitArgs(912));
+    const p2 = tool(env, BOT_A, 'get_task_status', { task_ref: 'task-0912-abcd', wait_seconds: 3 });
+    setTimeout(() => { env.clock.t += 4_000; }, 200);
+    assert.equal((await p2).data.state, 'received');
+
+    // 範囲外
+    for (const w of [-1, 21, 1.5, '5']) assert.equal((await tool(env, BOT_A, 'get_task_status', { task_ref: ref, wait_seconds: w })).data.error ?? 'ok', 'invalid_wait_seconds', String(w));
+    // 0 は待たない
+    assert.equal((await tool(env, BOT_A, 'get_task_status', { task_ref: ref, wait_seconds: 0 })).data.state, 'succeeded');
+    // 他の source の依頼は待っても unknown
+    assert.equal((await tool(env, BOT_B, 'get_task_status', { task_ref: ref, wait_seconds: 1 })).data.state, 'unknown');
+  } finally { await cleanup(env); }
+});
+
+test('wait_seconds：同時に待たせる数の上限を越えたら待たずに今の状態を返す', async () => {
+  const env = await boot({ limits: { waits_per_source: 1, waits_total: 10 } });
+  try {
+    await tool(env, BOT_A, 'submit_task', submitArgs(921));
+    const ref = 'task-0921-abcd';
+    const p1 = tool(env, BOT_A, 'get_task_status', { task_ref: ref, wait_seconds: 20 });
+    await new Promise((r) => setTimeout(r, 200));
+    const t0 = Date.now();
+    const s2 = (await tool(env, BOT_A, 'get_task_status', { task_ref: ref, wait_seconds: 20 })).data;
+    assert.equal(s2.state, 'received');
+    assert.ok(Date.now() - t0 < 2_000, '2 本目は待たない');
+    env.clock.t += 21_000;
+    assert.equal((await p1).data.state, 'received');
+  } finally { await cleanup(env); }
+});
+
+test('説明文：結果の前に完了と言わない・wait_seconds 20 を使う・取りに来る間隔を 5 分と言い切らない', async () => {
+  const env = await boot();
+  try {
+    const { json } = await rpc(env, BOT_A, 'tools/list', {});
+    const gts = json.result.tools.find((t) => t.name === 'get_task_status');
+    assert.equal(gts.inputSchema.properties.wait_seconds.maximum, 20);
+    const caps = (await rpc(env, BOT_A, 'tools/call', { name: 'list_capabilities', arguments: {} })).json.result.content[0].text;
+    assert.match(caps, /wait_seconds 20/);
+    assert.match(caps, /Never present a result, or say the task is done, before state is "succeeded"/);
+    assert.doesNotMatch(caps, /about every 5 minutes and applies/);
+  } finally { await cleanup(env); }
+});
+
+test('監査 L-3：wait_seconds の途中で相手が切ったら待つ枠をすぐ返す', async () => {
+  const env = await boot({ limits: { waits_per_source: 1, waits_total: 10 } });
+  try {
+    await tool(env, BOT_A, 'submit_task', submitArgs(931));
+    const ac = new AbortController();
+    const p = fetch(`${env.url}/mcp`, { method: 'POST', signal: ac.signal, headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${BOT_A}` }, body: JSON.stringify({ jsonrpc: '2.0', id: 99, method: 'tools/call', params: { name: 'get_task_status', arguments: { task_ref: 'task-0931-abcd', wait_seconds: 20 } } }) }).catch(() => null);
+    await new Promise((r) => setTimeout(r, 300));
+    ac.abort();
+    await p;
+    await new Promise((r) => setTimeout(r, 1500)); // 待ちの loop が 1 回まわる間
+    // 枠が空いていれば、次の待ちは本当に待つ（結果が届けば返る）
+    const t0 = Date.now();
+    const waitP = tool(env, BOT_A, 'get_task_status', { task_ref: 'task-0931-abcd', wait_seconds: 3 });
+    setTimeout(() => { env.clock.t += 4_000; }, 1200);
+    assert.equal((await waitP).data.state, 'received');
+    assert.ok(Date.now() - t0 >= 1000, '枠が返っていれば 2 本目は待つ');
+  } finally { await cleanup(env); }
+});

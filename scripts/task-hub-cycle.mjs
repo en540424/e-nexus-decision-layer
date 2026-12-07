@@ -13,6 +13,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSyn
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { tryLockDir } from './lib/task-hub/store.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_STORE = path.join(homedir(), 'e-nexus-runtime', 'mac-runtime-state', 'task-hub');
@@ -52,8 +53,70 @@ export function step(name, script, args, { run = spawnSync, node = process.execP
   return out;
 }
 
-export function cycle({ store = DEFAULT_STORE, max = DEFAULT_MAX, run = spawnSync, node = process.execPath } = {}) {
+/** quick 回（2026-12-07・P1）の最後の結果。5 分の回の cycle-last.json とは分ける（host-health の見方を変えない） */
+export const QUICK_LAST_FILE = 'cycle-quick-last.json';
+/** 回どうしの排他（2026-12-07）：5 分の回と quick 回が同時に pull・intake しない。中身は owner.json（pid・started_at） */
+export const CYCLE_LOCK_DIR = 'cycle.lock';
+/** 回の最長（run 120 秒＋業務 120 秒＋他の段＋写し 60 秒 ≒ 8 分）。これより古い lock は持ち主が死んだと見なす */
+export const CYCLE_LOCK_MAX_MS = 15 * 60_000;
+/** 5 分の回が quick 回の終わりを待つ最長（quick 回は普通 数秒〜60 秒） */
+export const FULL_WAIT_MS = 90_000;
+const QUICK_MAX = 3;
+const QUICK_BUDGET_SEC = 75; // file.read（60 秒）＋猶予が 2 件目でも入る（強制終了の枠 RUN_TIMEOUT_MS 120 秒より短い）
+
+/**
+ * 回の lock を取る（store の tryLockDir と同じ作り＝owner.json を入れた一時 folder を rename する・古い lock は trash へ rename してから確かめて消す。監査 L-1）。
+ * 取れたら release 関数、別の回が生きて持っていれば null。持ち主の pid が居ない・CYCLE_LOCK_MAX_MS より古い lock は取り直す。二重の持ち主になりかけたら null（busy）
+ */
+export function tryCycleLock(store, { now = Date.now(), hooks } = {}) {
+  try {
+    return tryLockDir(path.join(store, CYCLE_LOCK_DIR), now, { maxAgeMs: CYCLE_LOCK_MAX_MS, hooks });
+  } catch (e) {
+    if (e?.code === 'lock_conflict') return null;
+    throw e;
+  }
+}
+
+/**
+ * quick 回（2026-12-07・P1）：VPS から取る → 取り込む → 承認の要らない短い task（読み取り等）だけを走らせる → 結果を返す。
+ * Hermes の結果の取り込み・業務の週 1 回の段・状態の写しはしない（5 分の回のまま）。別の回が動いていれば何もしない（busy・exit 0）
+ */
+export function quickCycle({ store = DEFAULT_STORE, run = spawnSync, node = process.execPath, now = Date.now, lock = tryCycleLock } = {}) {
   if (!existsSync(path.join(store, 'config.json'))) return { code: 'not_configured', exit: 0, steps: [] };
+  if (existsSync(path.join(store, 'PAUSE'))) return { code: 'paused', exit: 0, steps: [] }; // Human の PAUSE・回路遮断の間は何もしない（5 分の回が知らせる）
+  const release = lock(store, { now: now(), mode: 'quick' });
+  if (!release) return { code: 'busy', exit: 0, steps: [] };
+  try {
+    const inbox = path.join(store, 'inbox', 'vps-intake');
+    mkdirSync(inbox, { recursive: true, mode: 0o700 });
+    const s = ['--store', store];
+    const steps = [];
+    const go = (name, script, args, timeout) => { const r = step(name, script, args, { run, node, timeout }); steps.push(r); return r; };
+    const pull = go('pull', 'task-intake-sync.mjs', ['pull', '--inbox', inbox]);
+    if (pull.code === 'not_configured') return { code: 'not_configured', exit: 0, steps };
+    go('intake', 'task-hub.mjs', ['intake', '--inbox', inbox, ...s]);
+    go('run', 'task-hub.mjs', ['run', '--quick', '--max', String(QUICK_MAX), '--budget', String(QUICK_BUDGET_SEC), ...s], RUN_TIMEOUT_MS);
+    go('push', 'task-intake-sync.mjs', ['push', '--outbox', path.join(store, 'outbox'), '--sent', path.join(store, 'outbox-sent')]);
+    const bad = steps.filter((x) => x.exit !== 0);
+    const result = { code: bad.length ? 'problem' : 'ok', exit: bad.length ? 1 : 0, steps };
+    writeLast(store, { at: new Date(now()).toISOString(), code: result.code, failed: bad.map((x) => x.step) }, QUICK_LAST_FILE);
+    return result;
+  } finally { release(); }
+}
+
+export function cycle({ store = DEFAULT_STORE, max = DEFAULT_MAX, run = spawnSync, node = process.execPath, lock = tryCycleLock, clock = Date.now, sleep = sleepSync, waitMs = FULL_WAIT_MS } = {}) {
+  if (!existsSync(path.join(store, 'config.json'))) return { code: 'not_configured', exit: 0, steps: [] };
+  // quick 回（数秒〜60 秒）が動いていれば終わるまで待つ（2026-12-07）。待っても取れない＝問題として残す（host-health が続けば知らせる）
+  let release = lock(store, { now: clock(), mode: 'full' });
+  for (const end = clock() + waitMs; !release && clock() < end;) { sleep(2_000); release = lock(store, { now: clock(), mode: 'full' }); }
+  if (!release) {
+    writeLast(store, { at: new Date(clock()).toISOString(), code: 'problem', failed: ['cycle_lock'] });
+    return { code: 'problem', exit: 1, steps: [{ step: 'cycle_lock', exit: 1, code: 'busy' }] };
+  }
+  try { return fullCycle({ store, max, run, node }); } finally { release(); }
+}
+
+function fullCycle({ store, max, run, node }) {
   const inbox = path.join(store, 'inbox', 'vps-intake');
   mkdirSync(inbox, { recursive: true, mode: 0o700 });
   const s = ['--store', store];
@@ -87,9 +150,10 @@ export function cycle({ store = DEFAULT_STORE, max = DEFAULT_MAX, run = spawnSyn
   return result;
 }
 
-function writeLast(store, obj) {
+function sleepSync(ms) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
+function writeLast(store, obj, name = CYCLE_LAST_FILE) {
   try {
-    const file = path.join(store, CYCLE_LAST_FILE);
+    const file = path.join(store, name);
     const tmp = `${file}.tmp-${process.pid}`;
     writeFileSync(tmp, `${JSON.stringify(obj)}\n`, { mode: 0o600 });
     renameSync(tmp, file);
@@ -101,9 +165,15 @@ if (isMain) {
   const argv = process.argv.slice(2);
   const opt = (k) => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : undefined; };
   const store = opt('--store') ? path.resolve(opt('--store')) : DEFAULT_STORE;
+  if (argv.includes('--quick')) {
+    const { exit, ...rest } = quickCycle({ store });
+    console.log(JSON.stringify({ component: 'edl-task-hub-cycle', mode: 'quick', ...rest }));
+    process.exitCode = exit;
+  } else {
   const max = opt('--max') === undefined ? DEFAULT_MAX : Number(opt('--max'));
   if (!Number.isInteger(max) || max < 1 || max > 100) { console.error('usage: task-hub-cycle.mjs [--store <dir>] [--max 1..100]'); process.exit(2); }
   const { exit, ...rest } = cycle({ store, max });
   console.log(JSON.stringify({ component: 'edl-task-hub-cycle', ...rest }));
   process.exitCode = exit;
+  }
 }

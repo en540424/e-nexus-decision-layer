@@ -24,6 +24,20 @@ export const BACKOFF_BASE_MS = 30_000;
 export const BACKOFF_MAX_MS = 3_600_000;
 export const AWAITING_EXPIRY_MS = 7 * 86_400_000;
 export const GROUP_COOLDOWN_MS = 15 * 60_000;
+/** quick 回（2026-12-07・P1）で走らせてよい task の最長の timeout（これより長い handler は 5 分の回だけ） */
+export const QUICK_MAX_TIMEOUT_MS = 60_000;
+/**
+ * quick 回で走らせてよいか：承認の要らない class（auto・AI の確認で candidate になった ai_check）で、queued のまま・
+ * timeout が QUICK_MAX_TIMEOUT_MS 以下・handler がある・Hermes ではない。承認待ち・承認済み（human_required）・再試行の途中は 5 分の回だけ
+ */
+export function quickEligible(task, handler) {
+  if (!task || task.state !== 'queued' || !handler) return false;
+  if (task.class !== 'auto' && task.class !== 'ai_check') return false;
+  if (needsApproval(task)) return false;
+  if (!Number.isFinite(task.timeout_ms) || task.timeout_ms > QUICK_MAX_TIMEOUT_MS) return false;
+  if (handler.group === 'hermes' || /^hermes[.]/.test(String(task.intent ?? ''))) return false;
+  return true;
+}
 const CODE_RE = /^[a-z0-9_]{1,40}$/;
 const iso = (ms) => new Date(ms).toISOString();
 
@@ -45,7 +59,7 @@ async function runWithTimeout(handler, ctx, timeoutMs) {
   } finally { clearTimeout(timer); }
 }
 
-export async function runOnce({ store, policy, handlers, config = policy?.config ?? {}, now, maxTasks = 10, graceMs = DEFAULT_GRACE_MS, failureLimit = 3, backoffBaseMs = BACKOFF_BASE_MS, budgetMs = null } = {}) {
+export async function runOnce({ store, policy, handlers, config = policy?.config ?? {}, now, maxTasks = 10, graceMs = DEFAULT_GRACE_MS, failureLimit = 3, backoffBaseMs = BACKOFF_BASE_MS, budgetMs = null, only = null } = {}) {
   const clock = typeof now === 'function' ? now : () => (Number.isFinite(now) ? now : store.now());
   const summary = { ran: [], skipped: null, recovered: [], paused: false, deferred: 0 };
   const deadline = Number.isFinite(budgetMs) && budgetMs > 0 ? clock() + budgetMs : null;
@@ -77,6 +91,8 @@ export async function runOnce({ store, policy, handlers, config = policy?.config
     // 機能ごとの停止の期間か。期限が「今＋期間」より先＝壊れた印・時計の飛び＝止めない（永久に止めない）
     const suspendedNow = (g) => { const u = Date.parse(store.groupBreaker(g).until ?? ''); return Number.isFinite(u) && u > clock() && u <= clock() + GROUP_COOLDOWN_MS + 60_000; };
     const all = [...store.listTasks({ state: 'queued' }), ...store.listTasks({ state: 'retry_wait' }).filter((t) => Date.parse(t.next_try_at) <= clock())];
+    // quick 回（2026-12-07・P1）：only が渡された時は、その条件に合う task だけを選ぶ（合わない task は数えずに 5 分の回へ残す）
+    if (typeof only === 'function') { const keep = all.filter((t) => only(t, handlers[t.handler])); all.length = 0; all.push(...keep); }
     // 止めている機能の承認済みの task は先に外す（先頭に居座って maxTasks の枠を使い切り、他の機能の task を止めない）
     // 先送りにするのは、承認済みの task と、再試行の途中（retry_wait＝回数が残っている）の task。新しく来た読む依頼などは、待たせずに理由を返す（下）
     const waitingGroup = (t) => typeof handlers[t.handler]?.group === 'string' && (needsApproval(t) || t.state === 'retry_wait') && suspendedNow(handlers[t.handler].group);

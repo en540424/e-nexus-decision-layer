@@ -1,6 +1,6 @@
 /**
  * dropbox.read（2026-12-07・Human 方針「許可範囲の読み取りは承認不要」）：許可フォルダの Excel・Word・文字の file の中身を auto で読む。
- * 外の依頼（human-cli 以外）は external の範囲だけ・見積（L2）のフォルダ・読ませない名前は読めない・PDF は扱わない・削除の intent は forbidden。
+ * 外の依頼（human-cli 以外）は external の範囲だけ・見積（L2）のフォルダ・読ませない名前は読めない・PDF は 2026-12-07 から別の試験〔pdf-extract-20261207〕・削除の intent は forbidden。
  * 模擬の Dropbox（loopback）と作り物の名前だけ。
  */
 import test from 'node:test';
@@ -28,6 +28,7 @@ async function world() {
   read.put(`${ROOT}/メモ.txt`, Buffer.from(Array.from({ length: 400 }, (_, i) => `行 ${i + 1} 足場の記録`).join('\n')));
   read.put(`${ROOT}/sjis.csv`, Buffer.from([0x82, 0xa0, 0x2c, 0x31, 0x0a])); // 「あ,1」の Shift_JIS
   read.put(`${ROOT}/図面.pdf`, Buffer.from('%PDF-1.4 fake'));
+  read.put(`${ROOT}/図面.dwg`, Buffer.from('x'));
   read.put(`${ROOT}/契約/基本契約書.txt`, Buffer.from('契約の本文'));
   read.put(`${ROOT}/作業員名簿.txt`, Buffer.from('名前の一覧'));
   read.put('/業務/見積/見積書.xlsx', fixtureWorkbook({ macro: false }));
@@ -74,7 +75,7 @@ test('dropbox.read：Excel・Word・文字（Shift_JIS も）を承認なしで�
   } finally { await w.close(); }
 });
 
-test('dropbox.read の範囲：外に見せない場所・見積（L2）・読ませない名前・PDF は読めない（在るか無いかも同じ答え）。削除の intent は forbidden', async () => {
+test('dropbox.read の範囲：外に見せない場所・見積（L2）・読ませない名前・PDF 以外の種類は読めない（在るか無いかも同じ答え）。削除の intent は forbidden', async () => {
   const w = await world();
   try {
     const code = (t) => [t.state, t.error?.code];
@@ -83,20 +84,21 @@ test('dropbox.read の範囲：外に見せない場所・見積（L2）・読�
     assert.equal((await w.human('dropbox.read', { path: `${ROOT}/契約/基本契約書.txt` })).state, 'succeeded', 'Mac の端末（human-cli）は読める');
     assert.deepEqual(code(await w.duet('dropbox.read', { path: '/業務/見積/見積書.xlsx' })), ['failed', 'dropbox_path_not_allowed']);
     assert.deepEqual(code(await w.duet('dropbox.read', { path: `${ROOT}/作業員名簿.txt` })), ['failed', 'dropbox_path_not_allowed']);
-    assert.deepEqual(code(await w.duet('dropbox.read', { path: `${ROOT}/図面.pdf` })), ['failed', 'dropbox_read_type_not_supported']);
+    assert.deepEqual(code(await w.duet('dropbox.read', { path: `${ROOT}/図面.dwg` })), ['failed', 'dropbox_read_type_not_supported']);
     assert.ok(!w.boards().includes('契約の本文'));
     // 削除は承認でも動かない（forbidden）
     for (const intent of ['dropbox.delete', 'file.remove']) assert.equal((await w.duet(intent, { path: `${ROOT}/メモ.txt` })).class, 'forbidden', intent);
   } finally { await w.close(); }
 });
 
-test('extract：種類の判定・Word の実体の無い zip・壊れた文字・行の切り方', () => {
+test('extract：種類の判定・Word の実体の無い zip・壊れた文字・行の切り方', async () => {
   assert.equal(kindOf('a.XLSX'), 'sheet');
   assert.equal(kindOf('a.docx'), 'docx');
-  assert.equal(kindOf('a.pdf'), null);
+  assert.equal(kindOf('a.pdf'), 'pdf');
+  assert.equal(kindOf('a.dwg'), null);
   assert.equal(kindOf('a'), null);
   assert.throws(() => docxLines(writeZip([makeEntry('x.xml', Buffer.from('<x/>'))])), { code: 'docx_not_document' });
-  assert.throws(() => extractContent(Buffer.from('x'), 'a.pdf'), { code: 'dropbox_read_type_not_supported' });
+  await assert.rejects(extractContent(Buffer.from('x'), 'a.dwg'), { code: 'dropbox_read_type_not_supported' });
   assert.deepEqual(textLines(Buffer.from('﻿a\r\nb')), ['a', 'b']);
   const p = pageLines(Array.from({ length: 10 }, () => 'あ'.repeat(100)), { budget: 700 });
   assert.equal(p.truncated, true);

@@ -135,7 +135,7 @@ function lockIsStale(owner, lockPath, at, maxAgeMs) {
  * 取り除く手順：lockPath を unique な trash へ rename → trash の owner が「古いと見た持ち主」と同じ時だけ消す。違えば（見た後に取り直された生きた lock を動かしてしまった）rename で戻す。
  * 戻せない（もう新しい lock がある）時は二重の持ち主になりうるので、片方を消さずに lock_conflict を投げる（持ち主は書く前に owns() で確かめて lock_lost で止まる）。
  */
-function tryLockDir(lockPath, at, { maxAgeMs = LOCK_STALE_MS, hooks = {}, onConflict } = {}) {
+export function tryLockDir(lockPath, at, { maxAgeMs = LOCK_STALE_MS, hooks = {}, onConflict } = {}) { // 2026-12-07：Task Hub の回どうしの排他（task-hub-cycle.mjs の cycle.lock）にも使う
   const token = randomBytes(8).toString('hex');
   const tmp = `${lockPath}.${process.pid}.${token}.tmp`;
   mkdirSync(tmp, { mode: 0o700 });

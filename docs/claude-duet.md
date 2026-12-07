@@ -228,3 +228,8 @@ Duet → `submit_task` → VPS に預ける → **Mac が 5 分ごとに取り�
 | 取り込みの周期（300 秒）の短縮 | **未実施・Human の判断**（LaunchAgent の変更）。今日の実測：回の所要は数秒（5 件の Vault・状態の依頼で 00:35:00→00:35:11）、Mac mini の CPU は 16〜31%・load 2 前後（12 論理 CPU）。案：読み取りの intent だけを 60〜120 秒ごとに取りに行く軽い回を足す（VPS への pull が 2.5〜5 倍・VPS の rate limit〔IP ごと 10 秒 20 回〕の範囲）。台帳 `task-hub-poll-interval` |
 
 Duet の思い込みの訂正（指示文 §9-3 の 3 に足す 1 文の案）：「受け付けた（received）は承認待ちではない。読み取りの intent は Mac が約 5 分以内に自動で処理する。Hermes は 11 月 18 日に Mac の端末からの依頼で実行済み。Vault は Mac に在り vault.* で読める。Remote Control は Claude Code の session の操作だけで、Mac の承認（端末）や sudo の代わりにはならない。」
+
+## 10. 継続開発（2026-12-07 午後）
+
+`docs/duet-continued-2026-12-07.md`（quick 回・待てる get_task_status・Mac の folder と AI 作業領域・PDF・Human の操作）と `docs/local-files.md`。
+Duet への指示（§9-3 の 3）に足す 1 行：「submit_task の後は get_task_status を wait_seconds 20 で数回呼ぶ。まだなら task_ref と『処理中』を伝え、state が succeeded になる前に結果や完了を言わない」。

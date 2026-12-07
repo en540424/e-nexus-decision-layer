@@ -10,6 +10,7 @@
 import { readFileSync, statSync } from 'node:fs';
 import { loadScopes } from '../dropbox/scope.mjs';
 import { validateVaultConfig } from '../vault/reader.mjs';
+import { validateFilesConfig } from '../files/local-files.mjs';
 import { createDecisionLayerEngine, createGateway, createMemoryMeter } from '../../../src/index.mjs';
 import { interpretEnvelope } from '../../../consumer-kit/node/interpret.mjs';
 import { DEFAULT_MAX_PARAMS_BYTES, INTENT_RE, checkSpec, isHint } from './envelope.mjs';
@@ -89,6 +90,8 @@ export function validateConfig(c) {
   }
   // Vault を読む範囲（2026-12-07・Human の発注・docs/vault-read.md）。area × business と下限の除外（下限は config で外せない）
   if (c.vault !== undefined) { try { validateVaultConfig(c.vault, c.businesses); } catch { bad('vault'); } }
+  // Mac mini の許可した folder・AI 作業領域（2026-12-07・docs/local-files.md）。area × business と下限の除外（config で外せない）
+  if (c.files !== undefined) { try { validateFilesConfig(c.files, c.businesses); } catch { bad('files'); } }
   // Mac mini 本体の計測を status.query の詳細に入れるか（2026-12-07）
   if (c.host_metrics !== undefined && !(c.host_metrics && typeof c.host_metrics === 'object' && typeof c.host_metrics.enabled === 'boolean' && Object.keys(c.host_metrics).length === 1)) bad('host_metrics');
   if (c.business_backup_dir !== undefined && (typeof c.business_backup_dir !== 'string' || !c.business_backup_dir.startsWith('/'))) bad('business_backup_dir');
