@@ -22,6 +22,7 @@ import { assertReadable, browsable, externalVisible, foldPath, loadScopes, nameD
 import { appendToKarte, CARTE_SECTIONS, CASE_ID_RE, decodeKarte, KarteError, newKarte, provenance, sectionText, unknownSections } from '../business/karte.mjs';
 import { backupSchedule, BackupError, listGenerations, restoreGeneration } from '../business/schedule-backup.mjs';
 import { addAiSheet, estimateSheetXml, readCalendar, readSheetRows, replaceAiSheet, summarizeAiSheet, XlsxError } from '../xlsx/workbook.mjs';
+import { extractContent, kindOf, READ_MAX_BYTES } from '../dropbox/extract.mjs';
 import { fail } from './handler-error.mjs';
 import { MAX_BODY_BYTES } from './wire.mjs';
 
@@ -116,6 +117,29 @@ const dropboxList = ({ task, config, signal }) => guarded(async () => {
   // 名前だけ返す（path は依頼の path＋名前＝同じ文字を 100 回返さない）。bytes の上限の手前で切る（切ったら truncated）
   const { kept, cut } = fitList(r.entries.slice(0, 100).map((e) => ({ tag: e.tag, name: e.name, ...(e.tag === 'file' ? { size: e.size, server_modified: e.server_modified } : {}) })));
   return { result: { path: p, count: r.entries.length, truncated: r.truncated || r.entries.length > kept.length, entries: kept, ...(r.entries.length > kept.length ? { returned: kept.length } : {}) } };
+});
+
+/**
+ * 資料の中身を読む（2026-12-07・Human 方針「許可範囲の読み取りは承認不要」）。一覧・検索と同じ範囲（browsable：見積〔L2〕・読ませない場所は除く）と、
+ * 外の依頼には externalVisible。Excel は sheet の行・Word は段落・文字の file は行（from_line で続き）。PDF・その他は扱わない。参照元（path・rev・更新日時・content_hash）を返す
+ */
+const dropboxRead = ({ task, config, signal }) => guarded(async () => {
+  const svc = services(config);
+  const scope = scopeOf(scopesOf(config), task.business);
+  const { path: requested, sheet = null, query = null, from_line: fromLine = 1 } = task.params;
+  if (query && (nameDenied(query, scope.deny_names) || (outward(task) && scope.external && nameDenied(query, scope.external.deny_names)))) throw new ScopeError('dropbox_path_not_allowed');
+  if (!kindOf(requested)) throw new ScopeError('dropbox_read_type_not_supported');
+  assertOutward(task, scope, requested);
+  const client = svc.dropbox('read');
+  const p = await resolveReal(client, scope, requested, 'browse', { signal });
+  assertOutward(task, scope, p);
+  if (!visibleTo(task, scope)(p)) throw new ScopeError('dropbox_path_not_allowed');
+  const meta = await client.metadata(p, { signal });
+  if (meta.tag !== 'file') throw new ScopeError('dropbox_read_not_a_file');
+  if (meta.size > READ_MAX_BYTES) throw new ScopeError('dropbox_read_too_large');
+  const { bytes, meta: got } = await client.download(p, { signal, maxBytes: READ_MAX_BYTES });
+  const content = extractContent(bytes, got.name, { sheet, query, fromLine, budget: 10_000 });
+  return { result: { source: { path: got.path, rev: got.rev, server_modified: got.server_modified, size: got.size, content_hash: got.content_hash }, ...content } };
 });
 
 const pdfSearch = ({ task, config, signal }) => guarded(async () => {
@@ -420,6 +444,7 @@ export const BUSINESS_HANDLERS = Object.freeze({
   'dropbox.pdf.search': readEntry(pdfSearch),
   'dropbox.pdf.fetch': readEntry(pdfFetch),
   'dropbox.list': readEntry(dropboxList),
+  'dropbox.read': readEntry(dropboxRead), // 2026-12-07：中身を読む（Excel・Word・文字の file）
   'schedule.read': readEntry(scheduleRead),
   'schedule.backup': entry(scheduleBackup, W),
   'schedule.backup.list': localEntry(scheduleBackupList),

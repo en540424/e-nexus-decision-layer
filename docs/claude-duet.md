@@ -175,3 +175,55 @@ Duet → `submit_task` → VPS に預ける → **Mac が 5 分ごとに取り�
 3. **[Human・任意]** 進捗を出す project と business を決める（案：e-nexus に 旅レートカメラ〔件名の頭 `旅レートカメラ`・`docs(tabirate`・`devlog(tabirate`・`docs(旅レートカメラ)`〕と 祭礼運営〔`APP-049`・`docs(APP-049)`・`祭礼運営`〕、fetch は 60 分ごと）。Vault の件名が VPS と Duet（Anthropic）へ渡るので Human の判断。**決める前の確かめ（2026-12-04）**：`node scripts/task-intake-sync.mjs snapshot --store ~/e-nexus-runtime/mac-runtime-state/task-hub --dry-run yes --progress-file ~/e-nexus-runtime/mac-runtime-state/proposals/snapshot-progress-2026-12-04.json` が送る予定の本文をそのまま表示する（送らない・鍵・本番の config・fetch に触らない）。件名に Trading Lab・LRP・IP・鍵の形などが在る commit は出さず件数だけ（`SUBJECT_DENY`）
 4. **[Human・Claude の設定の Personal preferences 等]** Duet への指示の 1 文：「E-NEXUS の状態・進捗の質問は E-nexus MCP の get_status_snapshot（business e-nexus）を最初に使い、無ければ get_task_status の task_ref snapshot.e-nexus を読む。答えには写しの作成時刻と古さを必ず書き、古い時は現在の状態と言わない」
 5. （任意）Discord の完了の知らせ・回の間隔の短縮は、使ってみてから決める
+
+## 9. 実働の統合（2026-12-07・Human 発注「Duet 司令塔 実働統合」）
+
+### 9-1. 足した物（Mac 側は本番で稼働・VPS 側は Human の 1 行の後）
+
+| 物 | 状態 | 根拠 |
+|---|---|---|
+| Vault を読む `vault.search`・`vault.read`・`vault.recent` | Mac の本番で稼働（human-cli で 3 つとも `succeeded`・範囲の外は拒否）。Duet の鍵は **VPS の範囲の更新待ち**（今は VPS が `intent_not_allowed`） | `docs/vault-read.md` |
+| 状態の写しに `capabilities`（出せる intent・Mac での扱い `automatically`／`automatically_if_checks_pass`／`after_human_approval_on_the_mac`・呼び方）と `vault`（Vault の鮮度） | **Duet と同じ connector で読めた**（2026-12-07 00:35Z の写し） | Duet が「全部が提案だけ」と思い込む原因（VPS の説明文）を、Mac の側の写しで直した |
+| Mac mini 本体の計測（`status.query` の詳細と写しの `runtime.host`：メモリ・圧力・スワップ・SSD・CPU・load・稼働時間・GPU・VM の process の有無とメモリ・計測時刻と古さ） | **同じ connector で読めた**。読むだけの短いコマンドだけ（0.1 秒・4 分以内は使い回す）。VM は process を見るだけ（Parallels の CLI・VM には触らない） | `scripts/lib/host-metrics.mjs`・config `host_metrics.enabled` |
+| VPS の説明文（list_capabilities・submit_task・initialize）を実際の動きに合わせた | **commit 済み・VPS には未反映**（Human の 1 行） | 前の文は「何も自動では実行しない」＝ Mac の auto の intent と食い違っていた |
+
+### 9-2. 往復の検収（2026-12-07・claude.ai の connector「E-nexus MCP」＝ Duet と同じアカウントの connector・Claude Code の session から）
+
+| 段 | 結果 |
+|---|---|
+| list_capabilities | 旧い説明文の版（VPS 未更新）・intents 8 つ・business e-nexus／e-step |
+| get_task_status `snapshot.e-nexus` | 1 回で読める（5 分ごとに更新・00:35Z の写しに host・capabilities・vault） |
+| submit_task `status.query`（`cc-20261207-e2e-status-01`）→ 次の回 → get_task_status | 00:27Z に出して 00:30Z の回で `succeeded`（Mac の task `t-20261207003002-70082ffe`） |
+| submit_task `vault.search` | VPS が `intent_not_allowed`（鍵の範囲の外＝安全に拒否）。範囲の更新の後に再検収 |
+| Duet の画面からの往復 | **未検収**（Human。§9-4） |
+
+### 9-3. Human の操作（1 回にまとめた）
+
+1. **[Human・Mac の Terminal・ssh を始めるのは Human]** VPS の受け口を新しい版へ＋Duet の鍵の範囲に vault.* を足す（鍵は作り直さない・Grok の source は変えない）：
+   ```
+   cd ~/e-nexus-runtime/e-nexus-decision-layer
+   bash deploy/vps-task-intake/connect-from-mac.sh --ssh <いつもの VPS> --intake --source duet-commander --intents status.query,task.status,report.morning,note.record,hermes.task,dropbox.list,dropbox.search,schedule.read,dropbox.read,vault.search,vault.read,vault.recent --businesses e-nexus,e-step
+   ```
+   合格：最後が `RESULT OK`・「duet-commander は登録済み（鍵は作り直さない）」。入るのは get_status_snapshot（VPS の時計の鮮度）・予約の key・新しい説明文。影響：受け口の再起動 1 回（数秒）。戻し方：vps-apply が前の版を `/var/lib/e-nexus-maint/<時刻>/` へ写し、起きなければ自動で戻す
+2. **[Claude Code・読むだけ]** `node scripts/task-intake-edge-check.mjs --url credential:E-NEXUS/edl/task-intake-url --bearer-credential credential:E-NEXUS/edl/task-intake-bot-duet-commander --key-header x-api-key` → 12／12、connector から `vault.search` を 1 回
+3. **[Human・Claude の設定の指示]** Duet への指示（§8-5 の 4 を置き換え）：
+   「E-NEXUS の状態・進捗の質問は E-nexus MCP の get_status_snapshot（business e-nexus）を最初に使い、無ければ get_task_status の task_ref snapshot.e-nexus を読む。写しの capabilities に出せる intent と動き方が書いてある。Vault（仕様・判断・開発ログ・記事・案件）の質問は submit_task の vault.search → vault.read（5〜10 分後に get_task_status）。答えには写しの作成時刻・Vault の commit の日時と fetched_at を必ず書き、古い時は今の状態と言わない」
+4. **[Human・Duet の画面・検収]** 「Vault で Duet の接続の判断を探して、見つけた開発ログの『次回』の節を読んで」→ 2 回の get_task_status で path・commit・本文が返る。「Mac mini のメモリとディスクは？」→ 写しの host（計測時刻と古さつき）
+
+### 9-4. まだ確かめていないこと
+
+- Duet の画面から vault.* の往復（VPS の更新の後）・Duet の定期の確認（scheduled）が connector を自分で呼ぶか
+- `hermes.task` を Duet から出して承認 → 実行 → 結果が Duet に返るまで（有料・毎回 Mac の承認。今回は出していない）
+
+### 9-5. Human 方針（2026-12-07 第 2 便「Duet 司令塔・統合運用方針」）の反映
+
+| 方針 | 反映 |
+|---|---|
+| 読み取りは許可範囲内で承認不要（auto を標準） | Vault（`vault.*`）・Mac mini の計測（写しの host）・Dropbox の中身（**`dropbox.read` を auto に**：許可フォルダの Excel・Word・文字の file、見積〔L2〕・読ませない名前・外に見せない場所は除く、参照元〔path・rev・更新日時・content_hash〕つき、PDF は扱わない）。既存の dropbox.list／search・schedule.read はもとから auto |
+| 内部で読める ≠ 外へ返せる | Vault は下限の除外と伏せ字・話題の節の省略（`docs/vault-read.md` §2）、Dropbox は既存の `scope.external`（human-cli 以外へ返す範囲） |
+| その他は既存の 4 段階（auto／ai_check／human_required／forbidden） | 作り直していない（台帳と config の拡張だけ） |
+| 削除は禁止（AI 作業領域にも） | **intent の名前のどの区切りにも削除の語（delete・remove・trash・purge・wipe・erase・destroy・unlink 等）があれば台帳・config に関係なく forbidden**（`policy.mjs` の `DELETE_INTENT_RE`）。`mail.delete`・`calendar.event.delete` は human_required から forbidden へ（承認もできない）。Dropbox の client には元から削除・移動が無い |
+| 受付と処理完了を区別 | 写しの capabilities に「automatically／after_human_approval_on_the_mac」、`hermes.task` は Task Hub の succeeded ≠ Hermes の完了（`result.hermes.status` を見る＝既存）。VPS の新しい説明文に「received は承認待ちではない・5〜10 分」 |
+| 取り込みの周期（300 秒）の短縮 | **未実施・Human の判断**（LaunchAgent の変更）。今日の実測：回の所要は数秒（5 件の Vault・状態の依頼で 00:35:00→00:35:11）、Mac mini の CPU は 16〜31%・load 2 前後（12 論理 CPU）。案：読み取りの intent だけを 60〜120 秒ごとに取りに行く軽い回を足す（VPS への pull が 2.5〜5 倍・VPS の rate limit〔IP ごと 10 秒 20 回〕の範囲）。台帳 `task-hub-poll-interval` |
+
+Duet の思い込みの訂正（指示文 §9-3 の 3 に足す 1 文の案）：「受け付けた（received）は承認待ちではない。読み取りの intent は Mac が約 5 分以内に自動で処理する。Hermes は 11 月 18 日に Mac の端末からの依頼で実行済み。Vault は Mac に在り vault.* で読める。Remote Control は Claude Code の session の操作だけで、Mac の承認（端末）や sudo の代わりにはならない。」

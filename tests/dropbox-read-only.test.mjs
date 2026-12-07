@@ -37,7 +37,7 @@ test('read-only Dropbox allows scoped reads and blocks every other business hand
   const read = await BUSINESS_HANDLERS['dropbox.list'].run(context);
   assert.deepEqual(read.result.entries.map((item) => item.name), ['active']);
   for (const [intent, handler] of Object.entries(BUSINESS_HANDLERS)) {
-    if (['dropbox.list', 'dropbox.search', 'schedule.read'].includes(intent)) continue;
+    if (['dropbox.list', 'dropbox.search', 'dropbox.read', 'schedule.read'].includes(intent)) continue; // 2026-12-07：dropbox.read も読むだけ（read_only でも動く）
     const pdfIntent = intent.startsWith('dropbox.pdf.');
     const local = { ...context, task: { ...context.task, source: 'human-cli' } };
     await assert.rejects(async () => handler.run(local), {

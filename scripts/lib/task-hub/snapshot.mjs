@@ -14,6 +14,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { HANDLERS } from './handlers.mjs';
+import { freshness as vaultFreshness } from '../vault/reader.mjs';
 import { MAX_BODY_BYTES } from './wire.mjs';
 
 export const SNAPSHOT_REF_PREFIX = 'snapshot.';
@@ -53,6 +54,20 @@ async function autoFor(policy, source, business, intent, params) {
   if (!s) return false;
   const r = await policy.classify({ source, channel: s.channels[0], envelope: { business, intent, params } });
   return r.ok && !r.invalid && r.class === 'auto';
+}
+
+/** その依頼元×business で出せる intent（依頼元の intents ∩ business_intents）と Mac での扱い・呼び方（台帳の usage） */
+export function capabilitiesFor(policy, source, business) {
+  const s = policy.config.sources[source];
+  const list = s?.business_intents?.[business] ?? s?.intents ?? [];
+  const out = [];
+  for (const intent of list) {
+    const r = policy.reach({ source, business, intent });
+    if (!r.ok || r.class === 'forbidden') continue;
+    const runs = r.class === 'auto' ? 'automatically' : r.class === 'ai_check' ? 'automatically_if_checks_pass' : 'after_human_approval_on_the_mac';
+    out.push({ intent, runs, ...(policy.entry(intent)?.usage ? { usage: policy.entry(intent).usage } : {}) });
+  }
+  return out;
 }
 
 function runHandler(intent, { source, business, params, store, config, now }) {
@@ -105,6 +120,8 @@ export function progressFromVault({ vaultDir, projects, run = spawnSync, now, fe
 /** 本文を上限に収める（順に落とす：tasks の一覧を 3 件 → progress の各 project を 2 件 → progress を外す → tasks を外す）。必ず上限の中に収まる */
 function fit(body) {
   const ok = () => Buffer.byteLength(JSON.stringify(body), 'utf8') <= BODY_LIMIT;
+  if (ok()) return JSON.stringify(body);
+  if (body.capabilities) for (const c of body.capabilities) delete c.usage; // 呼び方の文は result.hint でも返る
   if (ok()) return JSON.stringify(body);
   if (body.tasks) for (const k of Object.keys(body.tasks)) if (Array.isArray(body.tasks[k]?.items)) { body.tasks[k].items = body.tasks[k].items.slice(0, 3); body.tasks[k].items_truncated = true; }
   if (ok()) return JSON.stringify(body);
@@ -161,6 +178,11 @@ export async function buildSnapshots({ store, config, policy, now = Date.now(), 
   if (sc.progress) {
     try { prog = progress({ vaultDir: sc.progress.vault_dir, projects: sc.progress.projects, now, fetchMinutes: sc.progress.fetch_minutes ?? null, attemptFile, ...(run ? { run } : {}) }); } catch { prog = { available: false, projects: [] }; }
   }
+  // Vault の鮮度（config.vault がある時だけ・fetch は reader の fetch_minutes の間隔）。読めなければ載せない
+  let vaultFresh = null;
+  if (config.vault) {
+    try { vaultFresh = vaultFreshness({ dir: config.vault.dir, fetchMinutes: config.vault.fetch_minutes ?? 10, attemptFile: attemptFile ? path.join(path.dirname(attemptFile), 'vault-fetch.attempt') : null, now, allowFetch: Boolean(attemptFile), ...(run ? { run } : {}) }); } catch { vaultFresh = { available: false }; }
+  }
   const out = [];
   for (const [source, businesses] of pairs) {
     for (const business of businesses) {
@@ -179,6 +201,10 @@ export async function buildSnapshots({ store, config, policy, now = Date.now(), 
         }
       }
       if (!body.runtime && !body.tasks) continue; // 読める物が無い依頼元・business は置かない
+      // 出せる intent と、Mac での扱い（2026-12-07）：auto＝次の回（最大約 5 分）に無人で実行・human_required＝Mac で Human の承認の後。
+      // 「全部が提案だけ」と Duet が思い込まない（VPS の説明文は承認の要る物の話）。台帳と config だけで決まる class（policy.reach）
+      body.capabilities = capabilitiesFor(policy, source, business);
+      if (vaultFresh && body.capabilities.some((c) => c.intent.startsWith('vault.') && c.runs === 'automatically')) body.vault = vaultFresh;
       if (cycle && typeof cycle.at === 'string') body.cycle = { at: cycle.at.slice(0, 40), code: String(cycle.code ?? '').slice(0, 40) };
       // 進捗は project ごとに決めた business にだけ（2026-12-04 監査 2）
       if (prog) {

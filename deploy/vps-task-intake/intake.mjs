@@ -63,10 +63,10 @@ const SNAPSHOT_STALE_MIN = 60;
 const defaultLog = (code, extra = {}) => { process.stderr.write(`${JSON.stringify({ component: COMPONENT, code, ...extra })}\n`); };
 
 export const CAPABILITIES_TEXT = [
-  'E-NEXUS Task Intake. Every task you submit is a PROPOSAL, not a command.',
-  'Submitted tasks are stored and later reviewed on a private machine by a human-controlled workflow; nothing is executed here.',
-  'Destructive or irreversible operations (deleting data, spending money, deploying, publishing, sending messages to third parties) are never executed automatically.',
-  'Anything that needs approval is approved on that machine by the human operator, not through this interface.',
+  'E-NEXUS Task Intake. Tasks you submit are stored here; nothing is executed on this server.',
+  'A private machine picks them up about every 5 minutes and applies its own policy: read-only and record-only intents (for example status.query, task.status, vault.search, vault.read, dropbox.search) then run there automatically, and the result appears in get_task_status, usually within 5-10 minutes.',
+  'Other intents (for example hermes.task) wait for a human to approve them on that machine; get_task_status shows "awaiting_approval" until then. The snapshot (get_status_snapshot or get_task_status task_ref "snapshot.<business>") lists each intent with runs: "automatically" or "after_human_approval_on_the_mac", plus its params usage.',
+  'Destructive or irreversible operations (deleting data, spending money, deploying, publishing, sending messages to third parties) are never executed automatically, and approvals are never given through this interface.',
   'Tools: get_status_snapshot (read the latest saved status of the private machine for one business in a single call: no task, no waiting), submit_task (propose a task with a stable idempotency_key), get_task_status (look up your own task by task_ref), list_capabilities.',
   'For status questions use get_status_snapshot first. It is a saved snapshot refreshed about every 5 minutes, NOT live: always tell the user snapshot_built_at and age_minutes, and say so plainly when freshness is not "fresh".',
   'Do not put secrets, passwords or personal data in params or summary. You can only see tasks submitted with your own key.',
@@ -84,7 +84,7 @@ export const TOOLS = Object.freeze([
   {
     name: 'submit_task',
     title: 'Submit a task proposal',
-    description: 'Propose a task. It is stored for review and is never executed automatically. Resubmitting the same idempotency_key returns the existing task_ref. Call list_capabilities to see which intents and businesses your key may use. The result arrives later: poll get_task_status with the task_ref.',
+    description: 'Submit a task. It is stored here and picked up by a private machine about every 5 minutes: read-only intents then run automatically there, others wait for human approval on that machine. Resubmitting the same idempotency_key returns the existing task_ref. Call list_capabilities to see which intents and businesses your key may use. The result arrives later (usually 5-10 minutes): poll get_task_status with the task_ref.',
     inputSchema: {
       type: 'object',
       required: ['idempotency_key', 'business', 'intent'],
@@ -399,7 +399,7 @@ export function startIntake({ channelKey, channel, sources, stateDir, port = 879
       case 'initialize': {
         const requested = msg.params?.protocolVersion;
         const protocolVersion = SUPPORTED_PROTOCOL_VERSIONS.includes(requested) ? requested : SUPPORTED_PROTOCOL_VERSIONS[0];
-        return reply({ protocolVersion, capabilities: { tools: {} }, serverInfo: SERVER_INFO, instructions: 'Tasks you submit are proposals. Nothing is executed automatically; approvals happen on a private machine.' });
+        return reply({ protocolVersion, capabilities: { tools: {} }, serverInfo: SERVER_INFO, instructions: 'Nothing is executed on this server. A private machine picks up submitted tasks about every 5 minutes: read-only intents run there automatically, others wait for a human approval on that machine. Call list_capabilities first; for status questions read the snapshot.' });
       }
       case 'ping': return reply({});
       case 'tools/list': return reply({ tools: TOOLS });

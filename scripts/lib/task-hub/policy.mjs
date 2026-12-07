@@ -9,6 +9,7 @@
  */
 import { readFileSync, statSync } from 'node:fs';
 import { loadScopes } from '../dropbox/scope.mjs';
+import { validateVaultConfig } from '../vault/reader.mjs';
 import { createDecisionLayerEngine, createGateway, createMemoryMeter } from '../../../src/index.mjs';
 import { interpretEnvelope } from '../../../consumer-kit/node/interpret.mjs';
 import { DEFAULT_MAX_PARAMS_BYTES, INTENT_RE, checkSpec, isHint } from './envelope.mjs';
@@ -50,6 +51,9 @@ export function loadCatalog(file = DEFAULT_CATALOG) {
   return c;
 }
 
+/** 削除の語（intent の区切り〔.・-・_〕のどれかの部品が当たれば forbidden）。2026-12-07 Human 方針 */
+export const DELETE_INTENT_RE = /(^|[._-])(delete|remove|rm|trash|purge|wipe|erase|destroy|unlink|truncate|drop)([._-]|$)/;
+
 /** local config を読んで検査する。file は他のユーザーが書ける権限だと拒否 */
 export function loadLocalConfig(file) {
   const st = statSync(file);
@@ -83,6 +87,10 @@ export function validateConfig(c) {
     try { scopes = loadScopes(c.dropbox); } catch { bad('dropbox'); }
     for (const b of scopes.keys()) if (!c.businesses.includes(b)) bad(`dropbox.${b}`);
   }
+  // Vault を読む範囲（2026-12-07・Human の発注・docs/vault-read.md）。area × business と下限の除外（下限は config で外せない）
+  if (c.vault !== undefined) { try { validateVaultConfig(c.vault, c.businesses); } catch { bad('vault'); } }
+  // Mac mini 本体の計測を status.query の詳細に入れるか（2026-12-07）
+  if (c.host_metrics !== undefined && !(c.host_metrics && typeof c.host_metrics === 'object' && typeof c.host_metrics.enabled === 'boolean' && Object.keys(c.host_metrics).length === 1)) bad('host_metrics');
   if (c.business_backup_dir !== undefined && (typeof c.business_backup_dir !== 'string' || !c.business_backup_dir.startsWith('/'))) bad('business_backup_dir');
   return c;
 }
@@ -119,7 +127,8 @@ async function askGateway(gateway, intent, flags) {
 }
 
 export function createPolicy({ catalog = loadCatalog(), config, gateway = defaultGateway() }) {
-  const prefixMatch = (intent) => catalog.forbidden_prefixes.some((p) => (p.endsWith('.') ? intent.startsWith(p) : intent === p || intent.startsWith(`${p}.`)));
+  // 削除は禁止（2026-12-07 Human 方針「削除は禁止・AI 作業領域にも適用」）：名前のどの区切りにも削除の語がある intent は台帳・config に関係なく forbidden（承認もできない）
+  const prefixMatch = (intent) => DELETE_INTENT_RE.test(intent) || catalog.forbidden_prefixes.some((p) => (p.endsWith('.') ? intent.startsWith(p) : intent === p || intent.startsWith(`${p}.`)));
   const entryOf = (intent) => catalog.intents[intent] ?? null;
 
   /** 台帳と local config だけで決まる部分（Gateway なし）。{ ok:false, code } か { ok:true, class, handler, reasons, entry } */

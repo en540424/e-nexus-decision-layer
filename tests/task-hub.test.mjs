@@ -37,8 +37,9 @@ test('台帳：読み込めて、handler と 1 対 1・auto／ai_check は危険
   const cls = (n) => c.intents[n].class;
   for (const n of ['status.query', 'task.status', 'mail.digest.ingest', 'calendar.digest.ingest', 'report.morning']) assert.equal(cls(n), 'auto', n);
   assert.equal(cls('note.record'), 'ai_check');
-  for (const n of ['hermes.task', 'freeform.request', 'mail.reply.draft', 'mail.send', 'mail.label', 'mail.move', 'mail.mark-read', 'mail.delete', 'calendar.event.create', 'calendar.event.update', 'calendar.event.delete', 'docomo.rule.propose', 'dropbox.read', 'github.read']) assert.equal(cls(n), 'human_required', n);
-  for (const n of ['mail.reply.draft', 'mail.send', 'mail.delete', 'calendar.event.create', 'calendar.event.update', 'calendar.event.delete', 'docomo.rule.propose', 'dropbox.read', 'github.read', 'freeform.request']) assert.equal(c.intents[n].handler, null, n);
+  for (const n of ['hermes.task', 'freeform.request', 'mail.reply.draft', 'mail.send', 'mail.label', 'mail.move', 'mail.mark-read', 'calendar.event.create', 'calendar.event.update', 'docomo.rule.propose', 'github.read']) assert.equal(cls(n), 'human_required', n);
+  for (const n of ['mail.reply.draft', 'mail.send', 'mail.delete', 'calendar.event.create', 'calendar.event.update', 'calendar.event.delete', 'docomo.rule.propose', 'github.read', 'freeform.request']) assert.equal(c.intents[n].handler, null, n);
+  for (const n of ['mail.delete', 'calendar.event.delete']) assert.equal(cls(n), 'forbidden', n); // 2026-12-07 Human 方針：削除は禁止（承認もできない）
   for (const p of ['trading.', 'system.', 'shell.', 'secret.', 'permission.', 'gate.', 'payment.', 'account.', 'hermes.toolset.', 'vault.write']) assert.ok(c.forbidden_prefixes.includes(p), p);
 });
 

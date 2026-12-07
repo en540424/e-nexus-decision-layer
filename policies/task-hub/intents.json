@@ -156,6 +156,27 @@
       "params_schema": { "type": "object", "required": ["case_id"], "additionalProperties": false, "properties": { "case_id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$" } } },
       "note": "決まった形の要点（作業予定・注意事項・未確認事項・現調履歴の抜き出し。AI の要約ではない）"
     },
+    "vault.search": {
+      "class": "auto", "handler": "vault.search", "timeout_ms": 30000,
+      "flags": { "work_center": "operations", "execution_mode": "interactive", "environment": "dev", "touches_secrets": false, "paid_api": false, "external_send": false, "production_change": false, "irreversible": false },
+      "params_schema": { "type": "object", "required": ["query"], "additionalProperties": false, "properties": { "query": { "type": "string", "minLength": 1, "maxLength": 100 }, "area": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,31}$" }, "limit": { "type": "integer" } } },
+      "usage": "params: {\"query\":\"<1-100 chars; up to 3 words, a file must contain all>\",\"area\":\"<optional area id>\",\"limit\":<optional 1-20>}. Searches file names, headings and text of the Vault as last fetched (origin/master).",
+      "note": "2026-12-07：Vault（Mac の clone の origin/master・作業の木ではない）を file 名・見出し・本文で探す。範囲は local の config.vault（area × business）と下限の除外（scripts/lib/vault/reader.mjs）。path・見出し・行・commit・取得の時刻を返す。読むだけ"
+    },
+    "vault.read": {
+      "class": "auto", "handler": "vault.read", "timeout_ms": 30000,
+      "flags": { "work_center": "operations", "execution_mode": "interactive", "environment": "dev", "touches_secrets": false, "paid_api": false, "external_send": false, "production_change": false, "irreversible": false },
+      "params_schema": { "type": "object", "required": ["path"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 4, "maxLength": 512, "pattern": "\\.(md|txt)$" }, "heading": { "type": "string", "minLength": 1, "maxLength": 80 }, "from_line": { "type": "integer" } } },
+      "usage": "params: {\"path\":\"<path from vault.search>\",\"heading\":\"<optional words of a heading>\",\"from_line\":<optional line number>}. Returns up to about 10 KB of text; continue with next_from_line.",
+      "note": "2026-12-07：1 文書の必要な部分（見出しの節か行から・本文 10,000 bytes まで）。伏せ字（IP・mail・鍵の形）と対象外の話題の行の省略。読むだけ"
+    },
+    "vault.recent": {
+      "class": "auto", "handler": "vault.recent", "timeout_ms": 30000,
+      "flags": { "work_center": "operations", "execution_mode": "interactive", "environment": "dev", "touches_secrets": false, "paid_api": false, "external_send": false, "production_change": false, "irreversible": false },
+      "params_schema": { "type": "object", "additionalProperties": false, "properties": { "days": { "type": "integer" }, "area": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,31}$" }, "limit": { "type": "integer" } } },
+      "usage": "params: {} (last 7 days) or {\"days\":<1-60>,\"area\":\"<optional area id>\",\"limit\":<1-30>}. Recent Vault commits that touched readable files (subject, date, files).",
+      "note": "2026-12-07：Vault の最近の更新（commit の件名・日時・読める範囲の file）。対象外の話題の件名は出さず件数だけ"
+    },
     "estimate.ai.create": {
       "class": "human_required", "handler": "estimate.ai.create", "timeout_ms": 60000, "max_params_bytes": 14000,
       "flags": { "work_center": "operations", "execution_mode": "interactive", "environment": "dev", "touches_secrets": false, "paid_api": false, "external_send": false, "production_change": false, "irreversible": false },
@@ -179,12 +200,12 @@
     "mail.label": { "class": "human_required", "handler": null, "flags": { "work_center": "operations", "execution_mode": "interactive", "environment": "dev", "touches_secrets": false, "paid_api": false, "external_send": false, "production_change": false, "irreversible": false }, "params_schema": null, "note": "メールのラベル変更は実装しない" },
     "mail.move": { "class": "human_required", "handler": null, "flags": { "work_center": "operations", "execution_mode": "interactive", "environment": "dev", "touches_secrets": false, "paid_api": false, "external_send": false, "production_change": false, "irreversible": false }, "params_schema": null, "note": "メールの移動は実装しない" },
     "mail.mark-read": { "class": "human_required", "handler": null, "flags": { "work_center": "operations", "execution_mode": "interactive", "environment": "dev", "touches_secrets": false, "paid_api": false, "external_send": false, "production_change": false, "irreversible": false }, "params_schema": null, "note": "既読化は実装しない" },
-    "mail.delete": { "class": "human_required", "handler": null, "flags": { "work_center": "operations", "execution_mode": "interactive", "environment": "dev", "touches_secrets": false, "paid_api": false, "external_send": false, "production_change": false, "irreversible": true }, "params_schema": null, "note": "メールの削除は実装しない" },
+    "mail.delete": { "class": "forbidden", "handler": null, "flags": { "work_center": "operations", "execution_mode": "interactive", "environment": "dev", "touches_secrets": false, "paid_api": false, "external_send": false, "production_change": false, "irreversible": true }, "params_schema": null, "note": "メールの削除は実装しない" },
     "calendar.event.create": { "class": "human_required", "handler": null, "flags": { "work_center": "operations", "execution_mode": "interactive", "environment": "dev", "touches_secrets": false, "paid_api": false, "external_send": true, "production_change": false, "irreversible": false }, "params_schema": null, "note": "予定の作成は実装しない" },
     "calendar.event.update": { "class": "human_required", "handler": null, "flags": { "work_center": "operations", "execution_mode": "interactive", "environment": "dev", "touches_secrets": false, "paid_api": false, "external_send": true, "production_change": false, "irreversible": false }, "params_schema": null, "note": "予定の変更は実装しない" },
-    "calendar.event.delete": { "class": "human_required", "handler": null, "flags": { "work_center": "operations", "execution_mode": "interactive", "environment": "dev", "touches_secrets": false, "paid_api": false, "external_send": true, "production_change": false, "irreversible": true }, "params_schema": null, "note": "予定の削除は実装しない" },
+    "calendar.event.delete": { "class": "forbidden", "handler": null, "flags": { "work_center": "operations", "execution_mode": "interactive", "environment": "dev", "touches_secrets": false, "paid_api": false, "external_send": true, "production_change": false, "irreversible": true }, "params_schema": null, "note": "予定の削除は実装しない" },
     "docomo.rule.propose": { "class": "human_required", "handler": null, "flags": { "work_center": "operations", "execution_mode": "interactive", "environment": "dev", "touches_secrets": false, "paid_api": false, "external_send": false, "production_change": false, "irreversible": false }, "params_schema": null, "note": "ルール案の提案。実行する handler は無い" },
-    "dropbox.read": { "class": "human_required", "handler": null, "flags": { "work_center": "operations", "execution_mode": "interactive", "environment": "dev", "touches_secrets": true, "paid_api": false, "external_send": false, "production_change": false, "irreversible": false }, "params_schema": null, "note": "外部ストレージの読み取りは接続していない" },
+    "dropbox.read": { "class": "auto", "handler": "dropbox.read", "timeout_ms": 45000, "flags": { "work_center": "operations", "execution_mode": "interactive", "environment": "dev", "touches_secrets": false, "paid_api": false, "external_send": false, "production_change": false, "irreversible": false }, "params_schema": { "type": "object", "required": ["path"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 2, "maxLength": 1024, "pattern": "^/" }, "sheet": { "type": "string", "minLength": 1, "maxLength": 31 }, "query": { "type": "string", "minLength": 1, "maxLength": 100 }, "from_line": { "type": "integer" } } }, "usage": "params: {\"path\":\"<file path from dropbox.search/list>\",\"sheet\":\"<optional Excel sheet>\",\"query\":\"<optional: only rows/lines containing it>\",\"from_line\":<optional>}. Reads .xlsx .docx .txt .md .csv (not PDF).", "note": "2026-12-07 Human 方針（許可範囲の読み取りは承認不要）：一覧・検索と同じ許可フォルダ（見積〔L2〕・読ませない場所は除く・外の依頼は external の範囲）の Excel・Word・文字の file の中身。参照元（path・rev・更新日時・content_hash）つき。PDF は扱わない" },
     "github.read": { "class": "human_required", "handler": null, "flags": { "work_center": "operations", "execution_mode": "interactive", "environment": "dev", "touches_secrets": true, "paid_api": false, "external_send": false, "production_change": false, "irreversible": false }, "params_schema": null, "note": "GitHub の読み取りは接続していない" }
   }
 }

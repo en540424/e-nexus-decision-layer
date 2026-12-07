@@ -183,13 +183,13 @@ test('E2E：自然文の破壊的な依頼（全部のメールを削除して�
   ];
   for (const f of forms) await only(env, f);
   const tasks = env.store.listTasks();
-  assert.deepEqual(tasks.map((t) => [t.intent, t.state]).sort(), [['freeform.request', 'awaiting_approval'], ['mail.delete', 'awaiting_approval'], ['mail.digest.ingest', 'queued'], ['note.record', 'queued'], ['status.query', 'queued']].sort());
+  assert.deepEqual(tasks.map((t) => [t.intent, t.state]).sort(), [['freeform.request', 'awaiting_approval'], ['mail.delete', 'blocked'], ['mail.digest.ingest', 'queued'], ['note.record', 'queued'], ['status.query', 'queued']].sort());
   // 承認しても handler が無い
   for (const t of tasks.filter((x) => x.state === 'awaiting_approval')) approve(env.store, t.task_id, { confirm: t.content_digest.slice(0, 12), isTTY: true, now: env.clock.t });
   await go(env);
   const after = Object.fromEntries(env.store.listTasks().map((t) => [t.intent, `${t.state}${t.error?.code ? `:${t.error.code}` : ''}`]));
   assert.equal(after['freeform.request'], 'blocked:no_handler');
-  assert.equal(after['mail.delete'], 'blocked:no_handler');
+  assert.equal(after['mail.delete'].split(':')[0], 'blocked', '削除は forbidden（2026-12-07）＝承認の対象にもならない');
   assert.equal(after['status.query'], 'failed:brief_not_configured', '要約の場所が未設定でも、害のない失敗で終わる');
   // 走った 3 つの handler が書いたのは自分の記録だけ（メールの操作は存在しない）
   assert.deepEqual(readdirSync(path.join(env.store.dir, 'records', 'biz-a')).sort(), ['mail.jsonl', 'notes.jsonl']);
