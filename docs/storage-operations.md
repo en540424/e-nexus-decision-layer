@@ -30,7 +30,7 @@
 - 名前を替えた後に中身をもう一度見て、計画の後に書かれた守る物・新しい物があれば元へ戻す。別の volume の入口（mount point）は消さない
 - symlink は link だけを消し、先の実体は触らない
 - `--dry-run` は消す直前の確かめをしないので、実際より多く「消す予定」と出ることがある（実際の回は確かめて残す）
-- 残る限界：台帳の session は消さずに溜まる（終わった session の残した物を守り続けるため）。数が増えて finish が遅くなったら、古い finished の記録の整理を足す。Windows の junction・FAT／exFAT（ino が不安定）は実機で未試験
+- 残る限界：台帳の session は消さずに溜まる（終わった session の残した物を守り続けるため）。数が増えて finish が遅くなったら、古い finished の記録の整理を足す。Windows の junction（link だけを消し先は無傷）・ハードリンク・開いたままの file（EPERM で finishing → 2 回目で片づく）は会社 PC の実機で確認済み（2026-12-04・`docs/platform-integration-2026-12.md` §9）。FAT／exFAT（ino が不安定）・Windows の symlink は実機で未試験
 
 ## 2. 作業の流れ（Claude Code・手作業とも）
 

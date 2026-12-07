@@ -13,7 +13,7 @@
 | `~/.enexus/dr.config.json`（Windows の 2 台だけ） | DR の machineId・primary／standby。**この道具は読まない・書かない**（バックアップの対応関係を壊さない） |
 | Keychain・資格情報マネージャー | Secret。共通の Git にも node.json にも書かない |
 
-2026-12-04 の実機：Mac mini を `runtime-node` で登録済み（doctor：FAIL 0・1 台だけの仕事 6 つが動いている）。自宅ノート PC・会社 PC は未登録（Windows で `init` する＝§2）。
+2026-12-04 の実機：Mac mini を `runtime-node` で登録済み（doctor：FAIL 0・1 台だけの仕事 6 つが動いている）。会社 PC を `dev-standby` で登録済み（同日夜・doctor：FAIL 0・WARN 0・`docs/platform-integration-2026-12.md` §9）。自宅ノート PC は未登録（Windows で `init` する＝§2）。
 
 ## 2. 新しい PC（増設・交換とも）
 
