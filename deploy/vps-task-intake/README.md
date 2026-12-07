@@ -55,7 +55,28 @@ Grok Bot ◀─get_task_status─ 板（結果）◀── POST /status（Mac �
 - 別の bot の鍵で同じ `task_ref` を引いて `unknown` になること（source ごとに分かれる）
 - `journalctl -u e-nexus-task-intake`：`queue_expired`・`state_unwritable`・`state_entries_dropped` などコードだけ
 
-## 戻し方
+## 更新の失敗と戻し（2026-12-07）
+
+`vps-apply.sh`（Mac の `connect-from-mac.sh` から）が受け口を触る回（`--intake`・`--source`・`--remove-source`）は、`intake-guard.sh` で次を行う：
+
+| 段 | 中身 |
+|---|---|
+| 変える前の退避 | `/var/lib/e-nexus-maint/<時刻>/intake/`（0700）へ `cp -p`：本体 `intake.mjs`・`wire.mjs`・許可の設定 `task-intake-sources.json`（鍵の sha256 と intents・businesses。鍵の値は無い）・unit。`manifest` に在った／無かったを記録。受け口がまだ無い（初めての install）時は退避しない |
+| 始める前に止める | 4 つの file のどれかが symlink（戻す時に link を消してしまう）・別の保守が動いている（`flock`）。どちらも何も変えずに NG |
+| 確かめ | unit が active・数秒後も同じ PID・再起動したはずなら更新の前と違う PID（古い process に対して通らない）・鍵なしの `POST /mcp` が 401・`GET /` が 404（待ち受けるまで最大 20 回） |
+| 自動の戻し | install・set-scope・add-source・remove-source・鍵の file の持ち主の設定の失敗、最後の確かめの失敗、Ctrl-C（INT）・TERM → unit を止める → 退避した file を戻す（前に無かった file は消す）→ daemon-reload → start → もう一度確かめる。画面に「前の版は動いています」・「一部の file を戻せませんでした（版が混ざっています）」・「戻しましたが動いていません」のどれか。どれも `RESULT` は出ず exit 1 |
+| 戻しの途中 | 中断できない（Ctrl-C・TERM・切断の信号は無視・子の cp・systemctl にも継ぐ）。出力は画面と `/var/lib/e-nexus-maint/<時刻>/apply.log` の両方 |
+| 外す（remove-source）の失敗 | 戻した許可の設定からも、その bot は外したまま（失敗した外しで漏れた鍵を生き返らせない）。外す処理そのものが失敗した時は、受け口を**止めたまま**にして知らせる（閉じる側に倒す） |
+| 足す（add-source）の失敗 | 許可の設定を戻せた時だけ、作った鍵の受け渡しの file を消す（戻せなかった時は残して知らせる） |
+| 接続が切れた（HUP） | 止まらずに続ける（途中で止まると戻しも出来ない）。続きの出力は `/var/lib/e-nexus-maint/<時刻>/apply.log`。Mac の画面には結果が出ないので、もう一度 ssh して log を見る |
+| 何も変えない回 | 登録されていない bot の remove だけ等は、確かめも戻しもしない（前からの不調を「新しい版の失敗」と言わない） |
+| 戻さない物 | 預かった依頼・結果の板・既読の nonce（`/var/lib/e-nexus-task-intake`＝更新の間に来た依頼を消さない）・channel の鍵の env（install.sh は在れば変えない）・Mac の Keychain・Mac の監査の記録・heartbeat・他の service |
+
+注意：`--remove-source` は再起動の時にその bot の未取得の依頼と板を捨てる。戻しても捨てた依頼は戻らない（漏れた鍵の依頼を渡さないための設計のまま）。退避のフォルダ（`/var/lib/e-nexus-maint/<時刻>/`）は自動では消さない（中は本体・許可の設定〔鍵の hash〕・unit だけ・数十 KB）。
+
+手で前の版へ戻す時（自動の戻しの後も動かない・前の版に戻したい）：Mac で `git worktree add /tmp/edl-prev <前の commit>` → `cd /tmp/edl-prev && bash deploy/vps-task-intake/connect-from-mac.sh --ssh <VPS> --intake --source <id> --intents <前の intents> --businesses <前の businesses>`（その版の受け口が入り、鍵は作り直さない）→ 終わったら `git worktree remove /tmp/edl-prev`。VPS の上なら退避のフォルダから `cp -p` で 4 つを戻して `systemctl daemon-reload && systemctl restart e-nexus-task-intake`
+
+## 戻し方（全部を外す）
 
 ```
 sudo systemctl disable --now e-nexus-task-intake

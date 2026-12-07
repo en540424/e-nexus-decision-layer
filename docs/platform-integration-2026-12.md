@@ -98,7 +98,7 @@ Vault の正本・開発ログへの反映は Mac から書けないので devlo
 ### 7-3. VPS の `get_status_snapshot`（新しい版）の採否
 
 - 既に `get_task_status task_ref snapshot.e-nexus` で 1 回で読め、Duet は自然文 1 回で答えた（Human 確認）＝**データの経路は増えない**。新しい版の実益は ① 鮮度を VPS の時計で付ける（Duet の時刻の計算に頼らない）② Mac が止まった時に missing／very_stale と「submit_task で聞く」案内を返す（古い写しを今の状態と言わせない）③ 道具の名前で Duet が見つけやすい、の 3 つ。重複ではなく旧い経路の強化（新しい版でも `get_task_status` の `snapshot.*` は同じ扱いで残る）
-- 判断：**採用を推奨・優先度は低**（今の経路で困っていない）。反映は Human の Terminal（`connect-from-mac.sh --ssh … --intake`）。影響：VPS の受け口の再起動 1 回（数秒・その間の submit は Duet 側で失敗＝再送）。戻し方：`vps-apply.sh` が前の版と state を `/var/lib/e-nexus-maint/<時刻>/` へ写し、再起動の後に待ち受けなければ自動で前の版へ戻す。手で戻す時は同じ場所から
+- 判断：**採用を推奨・優先度は低**（今の経路で困っていない）。反映は Human の Terminal（`connect-from-mac.sh --ssh … --intake`）。影響：VPS の受け口の再起動 1 回（数秒・その間の submit は Duet 側で失敗＝再送）。戻し方：**（2026-12-07 訂正）この時点の `vps-apply.sh` が退避・自動で戻すのは heartbeat だけで、受け口（intake）は退避なしで上書きしていた**。2026-12-07 に受け口も退避（本体・許可の設定・unit を `/var/lib/e-nexus-maint/<時刻>/intake/`）と、失敗した時の自動の戻しを足した（`deploy/vps-task-intake/intake-guard.sh`・`deploy/vps-task-intake/README.md`「更新の失敗と戻し」）。預かった依頼・結果・鍵は戻さない（変えない）
 - 開発進捗：経路（`config.snapshot.progress`）は実装済み・既定は無効。**外部への転送（VPS・Duet）は有効にしていない**。Claude Code の session の実時間の状態は取れない（Remote Control は Human が直接見る用）。案は §8-5 の 3 のまま（台帳 `snapshot-progress-projects`）
 
 ### 7-4. 試験 B の結果
@@ -116,7 +116,7 @@ Vault の正本・開発ログへの反映は Mac から書けないので devlo
 | Mac mini（runtime-node） | Human（Terminal） | `bash ~/e-nexus-runtime/tools/ff-sync-2026-11-11.sh`（GitHub の warn）・T7 の承認（確認コード）・VPS の新しい版（任意）・Grok の段 3（`docs/claude-duet.md` §4 段 3） | warn の解消・T7・Duet の仕上げ |
 
 Grok の撤去の順（`docs/claude-duet.md` §4 段 3 と §7 の C 区分。Duet の検収 A・B は今回も実機で合格＝前提は満たした）：
-1. Human「grok-intake を外す」→ Terminal で `connect-from-mac.sh --ssh <VPS> --remove-source grok-commander`（vps-apply が前の版を保存・失敗なら自動で戻す）→ 表示される 1 行で Keychain の Grok の鍵を削除
+1. Human「grok-intake を外す」→ Terminal で `connect-from-mac.sh --ssh <VPS> --remove-source grok-commander`（2026-12-07 から：vps-apply が受け口の本体・許可の設定・unit を退避し、失敗なら自動で前の版へ戻す。この記録を書いた 12-04 の版では受け口は退避されていなかった）→ 表示される 1 行で Keychain の Grok の鍵を削除
 2. Claude Code が Mac の config を `config.DUET-ONLY.PROPOSAL.json` へ（前の config を残す・次の回 ok・Grok の鍵で 401）
 3. `docs/grok-bot.md` の頭に「退役」・台帳の grok-* を閉じる・Windows の app は Human
 戻し方：段 1 と同じコマンドで `--source grok-commander` を足し直す（鍵は新しく作られる）・Mac の config を前の file へ。Duet・共通の受け口（`intake.mjs`・Task Hub・Cloudflare）はどの段でも変えない

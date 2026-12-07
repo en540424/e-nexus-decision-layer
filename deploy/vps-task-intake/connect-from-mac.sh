@@ -74,7 +74,7 @@ remote_args=(${flags[@]+"${flags[@]}"})
 [ -z "$remove_id" ] || remote_args+=(--remove-source "$remove_id")
 q="$(printf '%q ' "${remote_args[@]}")"
 "${SSH[@]}" -t "$target" "if [ \"\$(id -u)\" = 0 ]; then bash task-intake-src/deploy/vps-task-intake/vps-apply.sh $q; else sudo bash task-intake-src/deploy/vps-task-intake/vps-apply.sh --handoff-owner \"\$(id -un)\" $q; fi" \
-  || { echo "NG VPS の保守が失敗しました（上の NG の行を Claude Code に伝えてください）。途中で作られた鍵は VPS の受け渡しの file に残してあり、直した後に同じコマンドをもう一度実行すれば取ります" >&2; exit 1; }
+  || { echo "NG VPS の保守が失敗しました（上の NG・WARN の行を Claude Code に伝えてください）。受け口の更新の失敗は VPS が前の版へ自動で戻しています（その時この回で作った bot の鍵の file は消える＝鍵は無効）。channel の鍵など有効な鍵の受け渡しの file は残してあり、直した後に同じコマンドをもう一度実行すれば取ります" >&2; exit 1; }
 
 echo "3/4 鍵を Mac の Keychain へ（画面に出しません）"
 store() { # $1=service  stdin=値。入れた後に読み直して同じ値の時だけ 0（値は表示しない）

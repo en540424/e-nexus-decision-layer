@@ -99,7 +99,7 @@ Mac の config より先に Duet から依頼が来ると、Mac が「知らな�
 
 | どこで | どうする |
 |---|---|
-| 段 1-1 が NG | 画面の NG の行を Claude Code へ。途中で作られた鍵は VPS の受け渡しの file に残るので、直した後に同じコマンドをもう一度（鍵は作り直さない）。受け口の入れ替えで起きなければ install が前の状態のまま NG を出す |
+| 段 1-1 が NG | 画面の NG の行を Claude Code へ。途中で作られた鍵は VPS の受け渡しの file に残るので、直した後に同じコマンドをもう一度（鍵は作り直さない）。受け口の入れ替えで起きなければ、2026-12-07 からは vps-apply が前の版（本体・許可の設定・unit）へ自動で戻して NG を出す（**訂正**：12-04 の版の install は前の版を上書きした後に NG を出すだけで、戻さなかった） |
 | 段 1-2 が不合格 | Mac の config は変えない（段 1-3 に進まない）。`mcp_initialize` が 401 なら鍵の不一致・VPS が古い版 |
 | 段 2 で connector が「接続できない」 | Claude の画面の文言を Claude Code へ（Cloudflare の WAF・rate limit・OAuth の探索の 403 のどれか）。Mac・VPS は何も変えずに調べる |
 | 全部やめる | Claude の設定で connector を外す → `connect-from-mac.sh --ssh … --remove-source duet-commander` → Mac の config を `config.before-duet-*.json` へ戻す。Grok の経路はその間ずっと前のまま |
@@ -204,7 +204,8 @@ Duet → `submit_task` → VPS に預ける → **Mac が 5 分ごとに取り�
    cd ~/e-nexus-runtime/e-nexus-decision-layer
    bash deploy/vps-task-intake/connect-from-mac.sh --ssh <いつもの VPS> --intake --source duet-commander --intents status.query,task.status,report.morning,note.record,hermes.task,dropbox.list,dropbox.search,schedule.read,dropbox.read,vault.search,vault.read,vault.recent --businesses e-nexus,e-step
    ```
-   合格：最後が `RESULT OK`・「duet-commander は登録済み（鍵は作り直さない）」。入るのは get_status_snapshot（VPS の時計の鮮度）・予約の key・新しい説明文。影響：受け口の再起動 1 回（数秒）。戻し方：vps-apply が前の版を `/var/lib/e-nexus-maint/<時刻>/` へ写し、起きなければ自動で戻す
+   合格：最後が `RESULT OK`・「duet-commander は登録済み（鍵は作り直さない）」。入るのは get_status_snapshot（VPS の時計の鮮度）・予約の key・新しい説明文。影響：受け口の再起動 2 回（新しい版の install と scope の変更・各数秒・その間の Duet の依頼と Mac の取り込みは 1 回失敗しうる＝次で通る）。Mac の 5 分の回の 1〜3 分後に・:20／:35／:50 を避けて。
+   戻し方（2026-12-07 に実装・**訂正**：前の文は heartbeat の仕組みを受け口にも当てはめた誤りだった）：vps-apply が変える前に受け口の本体・許可の設定（Duet と Grok の鍵の hash・intents）・unit を `/var/lib/e-nexus-maint/<時刻>/intake/` へ写し、install・scope の変更・最後の確かめ（active・数秒後も同じ PID・鍵なしの 401／404）のどれかが失敗したら自動で前の版へ戻して NG を出す。預かった依頼・結果・既読の印・channel の鍵・Mac の Keychain は戻さない（変えない）。手で戻す時：`git worktree add <一時の場所> 4fcd09c`（今の VPS と同じ受け口の版）→ そこから同じコマンドを intents 8 つで（`deploy/vps-task-intake/README.md`「更新の失敗と戻し」）
 2. **[Claude Code・読むだけ]** `node scripts/task-intake-edge-check.mjs --url credential:E-NEXUS/edl/task-intake-url --bearer-credential credential:E-NEXUS/edl/task-intake-bot-duet-commander --key-header x-api-key` → 12／12、connector から `vault.search` を 1 回
 3. **[Human・Claude の設定の指示]** Duet への指示（§8-5 の 4 を置き換え）：
    「E-NEXUS の状態・進捗の質問は E-nexus MCP の get_status_snapshot（business e-nexus）を最初に使い、無ければ get_task_status の task_ref snapshot.e-nexus を読む。写しの capabilities に出せる intent と動き方が書いてある。Vault（仕様・判断・開発ログ・記事・案件）の質問は submit_task の vault.search → vault.read（5〜10 分後に get_task_status）。答えには写しの作成時刻・Vault の commit の日時と fetched_at を必ず書き、古い時は今の状態と言わない」

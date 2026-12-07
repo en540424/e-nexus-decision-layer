@@ -9,6 +9,8 @@
 #   --heartbeat  生存信号の受け側（/opt/e-nexus-heartbeat/receiver.mjs）を同梱の版へ入れ替える。同じなら何もしない。
 #                前の版と state を /var/lib/e-nexus-maint/<時刻>/ へ写し、再起動の後に active・listening でなければ自動で前の版へ戻す。
 #   --intake     Task Hub の受け口を入れる（install.sh。何度流しても同じ）。新しい channel の鍵は handoff の file へ（画面に出さない）
+#                2026-12-07：受け口を触る回（--intake・--source・--remove-source）は、変える前に本体・許可の設定・unit を /var/lib/e-nexus-maint/<時刻>/intake/ へ写し、
+#                失敗（install・set-scope・add-source・remove-source・最後の確かめ）なら自動で前の版へ戻す（intake-guard.sh）。預かった依頼・結果・鍵は戻さない（変えない）
 #   --source     bot の Bearer 鍵を作る（既にあれば作り直さない＝Mac の Keychain の鍵がそのまま使える）。鍵は handoff の file へ
 #   --handoff-dir  鍵を書くフォルダ（既定：ssh した user の home の .e-nexus-handoff）。0700・owner は --handoff-owner。Mac が取って消す
 #
@@ -50,7 +52,38 @@ pids() { for s in $WATCHED; do printf '%s=%s ' "$s" "$(systemctl show -p MainPID
 containers() { if command -v docker >/dev/null; then ids="$(docker ps -q 2>/dev/null || true)"; [ -z "$ids" ] || docker inspect -f '{{.Name}}={{.State.StartedAt}}' $ids 2>/dev/null | sort | tr '\n' ' '; fi; true; }
 BEFORE="$(pids)"; BEFORE_C="$(containers)"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
-MAINT="/var/lib/e-nexus-maint/$STAMP"
+MAINT_ROOT="${IG_MAINT_ROOT:-/var/lib/e-nexus-maint}"
+MAINT="$MAINT_ROOT/$STAMP"
+# 受け口の退避と自動の戻し（2026-12-07・intake-guard.sh）：受け口を触る回は、変える前に本体・許可の設定・unit を $MAINT/intake へ写し、
+# install・set-scope・add-source・remove-source・鍵の file の持ち主の設定か最後の確かめが失敗・中断（Ctrl-C）したら前の版へ戻す（預かった依頼・結果・鍵は戻さない＝変えない）
+. "$HERE/intake-guard.sh"
+# 同時に 2 つの保守を動かさない（2026-12-07 監査 8）
+install -d -m 0700 "$MAINT_ROOT"
+exec 9>"$MAINT_ROOT/.lock"
+if command -v flock >/dev/null; then flock -n 9 || { echo "NG 別の保守が動いています（終わってからもう一度）" >&2; exit 1; }; else echo "WARN flock が無い（同時の実行の確かめなし）"; fi
+new_bot=
+IG_CHANGED=0
+IG_LOGGED=0
+IG_TEED=0
+intake_fail() { # $1=何で失敗したか
+  # 戻しの途中は中断させない（2 度目の Ctrl-C・切断で cp や systemctl が途中で死ぬと版が混ざったまま止まる・再監査 N1・N3）：
+  # 信号は無視（子の cp・systemctl・curl にも継ぐ）・途中の失敗で抜けない（最後に必ず exit 1）・出力は画面と $MAINT/apply.log の両方へ（切断の後も残る）
+  # PIPE も無視（ssh の -t が無く読み手が消えても echo で死なない・再監査 R4）。既に切断で log へ出している時は tee しない（2 重の行・R1）
+  set +e
+  trap '' INT TERM HUP PIPE
+  local tee_opt=
+  tee --version >/dev/null 2>&1 && tee_opt=--output-error=warn # GNU（VPS）：画面へ書けなくても log へは書き続ける
+  if [ -d "$MAINT" ] && [ "$IG_LOGGED" != 1 ]; then exec > >(tee -a $tee_opt "$MAINT/apply.log") 2>&1; IG_TEED=1; fi
+  echo "NG intake：$1（前の版へ戻します。戻しの途中は中断できません）" >&2
+  if [ "$IG_CHANGED" = 1 ]; then ig_rollback || true; else echo "NG intake：受け口はまだ変えていない（戻す物なし）" >&2; fi
+  if [ -n "$new_bot" ]; then
+    # この回で作った bot の鍵：許可の設定を戻せた時だけ無効＝消す。戻せなかった時は鍵が生きているかもしれないので残して知らせる
+    if [ "$IG_RESTORE_OK" = 1 ]; then rm -f "$new_bot"; else echo "WARN intake：作った bot の鍵の受け渡しの file を残しています（${new_bot}・許可の設定を戻せなかった）" >&2; fi
+  fi
+  # tee に最後の行まで書かせてから終わる（画面に最後の行が出ないまま ssh が閉じない・再監査 R3）
+  if [ "$IG_TEED" = 1 ]; then exec >&- 2>&-; wait 2>/dev/null; fi
+  exit 1
+}
 
 if [ "$do_intake" = 1 ] || [ -n "$source_id" ]; then
   # 受け渡しの場所（symlink はたどらない・root が他人の場所へ書かない）
@@ -88,7 +121,7 @@ if [ "$do_hb" = 1 ]; then
     install -m 0644 "$NEW" "$CUR"
     systemctl restart "$HB_UNIT"
     if started_ok "$since"; then
-      echo "OK heartbeat：入れ替えて動いています（前の版：$MAINT）"
+      echo "OK heartbeat：入れ替えて動いています（前の版：${MAINT}）"
     else
       systemctl stop "$HB_UNIT" || true
       install -m 0644 "$MAINT/receiver.prev.mjs" "$CUR"
@@ -106,56 +139,63 @@ if [ "$do_hb" = 1 ]; then
 fi
 
 # ── B. task intake ───────────────────────────────────────────
+if [ "$do_intake" = 1 ] || [ -n "$source_id" ] || [ -n "$remove_id" ]; then
+  install -d -m 0700 "$MAINT"
+  ig_backup "$MAINT" || { echo "NG intake の退避ができませんでした（受け口は何も変えていません）" >&2; exit 1; }
+  # 中断：接続が切れても（HUP）続ける（出力は $MAINT/apply.log へ）・Ctrl-C（INT）・TERM は前の版へ戻して止める（2026-12-07 監査 3）
+  trap 'exec >>"$MAINT/apply.log" 2>&1; IG_LOGGED=1; echo "WARN 接続が切れたので、続きの出力は $MAINT/apply.log へ"' HUP
+  trap 'intake_fail "中断されました"' INT TERM
+fi
 if [ "$do_intake" = 1 ]; then
   ch_out="$handoff_dir/channel.key"
   # 受け口がまだ無い時だけ前の受け渡しの file を消す（前の回が途中で止まり、Mac がまだ取っていない鍵を消さない）
-  [ -f /etc/e-nexus/task-intake.env ] || rm -f "$ch_out"
-  TASK_INTAKE_KEY_OUT="$ch_out" bash "$SRC/deploy/vps-task-intake/install.sh"
-  [ -f "$ch_out" ] && chown "$handoff_owner" "$ch_out" && chmod 0600 "$ch_out"
-  [ -f "$ch_out" ] && echo "OK intake：channel の鍵は受け渡しの file にある（Mac が取る）" || echo "OK intake：channel の鍵は前からある（新しく作っていない＝Mac の Keychain の鍵をそのまま使う）"
+  [ -f "$IG_ENV" ] || rm -f "$ch_out"
+  IG_CHANGED=1; IG_EXPECT_RESTART=1
+  TASK_INTAKE_KEY_OUT="$ch_out" bash "$SRC/deploy/vps-task-intake/install.sh" || intake_fail "install.sh が失敗しました"
+  if [ -f "$ch_out" ]; then { chown "$handoff_owner" "$ch_out" && chmod 0600 "$ch_out"; } || intake_fail "channel の鍵の file の持ち主・mode を設定できませんでした"; fi
+  if [ -f "$ch_out" ]; then echo "OK intake：channel の鍵は受け渡しの file にある（Mac が取る）"; else echo "OK intake：channel の鍵は前からある（新しく作っていない＝Mac の Keychain の鍵をそのまま使う）"; fi
 fi
 if [ -n "$source_id" ]; then
-  SOURCES_FILE=/etc/e-nexus/task-intake-sources.json
-  [ -f "$SOURCES_FILE" ] || { echo "NG source：受け口が入っていない（--intake を先に）" >&2; exit 1; }
+  [ -f "$IG_SOURCES" ] || { echo "NG source：受け口が入っていない（--intake を先に）" >&2; exit 1; }
   # 入っている受け口が同梱の版と同じ時だけ（古い版は TASK_INTAKE_KEY_OUT を知らず、鍵を画面に出す）
-  cmp -s "$SRC/deploy/vps-task-intake/intake.mjs" /opt/e-nexus-task-intake/deploy/vps-task-intake/intake.mjs || { echo "NG source：入っている受け口が古い版（--intake も付けて入れ直す。鍵は作っていません）" >&2; exit 1; }
-  if /usr/bin/node -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.exit(Object.hasOwn(j,process.argv[2])?0:1)' "$SOURCES_FILE" "$source_id"; then
+  cmp -s "$SRC/deploy/vps-task-intake/intake.mjs" "$IG_APP/deploy/vps-task-intake/intake.mjs" || { [ "$IG_CHANGED" = 1 ] && intake_fail "入れた受け口が同梱の版と違います"; echo "NG source：入っている受け口が古い版（--intake も付けて入れ直す。鍵は作っていません）" >&2; exit 1; }
+  if "$IG_NODE" -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.exit(Object.hasOwn(j,process.argv[2])?0:1)' "$IG_SOURCES" "$source_id"; then
     echo "OK source：$source_id は登録済み（鍵は作り直さない。前の回の受け渡しの file があれば Mac が取る。替える時は install.sh remove-source $source_id の後にもう一度）"
     # intents・businesses は今の指定に揃える（鍵は変えない・2026-11-13）
-    bash "$SRC/deploy/vps-task-intake/install.sh" set-scope "$source_id" "$intents" "${businesses:-keep}" | sed 's/^/OK source：/'
+    IG_CHANGED=1; IG_EXPECT_RESTART=1
+    { bash "$SRC/deploy/vps-task-intake/install.sh" set-scope "$source_id" "$intents" "${businesses:-keep}" | sed 's/^/OK source：/'; } || intake_fail "set-scope が失敗しました"
   else
     bot_out="$handoff_dir/bot-$source_id.key"
     rm -f "$bot_out"  # source が無い＝この file は無効（前の回の残り）
-    TASK_INTAKE_KEY_OUT="$bot_out" bash "$SRC/deploy/vps-task-intake/install.sh" add-source "$source_id" "$intents" "${businesses:-keep}"
-    chown "$handoff_owner" "$bot_out" && chmod 0600 "$bot_out"
+    new_bot="$bot_out"
+    IG_CHANGED=1; IG_EXPECT_RESTART=1
+    TASK_INTAKE_KEY_OUT="$bot_out" bash "$SRC/deploy/vps-task-intake/install.sh" add-source "$source_id" "$intents" "${businesses:-keep}" || intake_fail "add-source が失敗しました"
+    { chown "$handoff_owner" "$bot_out" && chmod 0600 "$bot_out"; } || intake_fail "bot の鍵の file の持ち主・mode を設定できませんでした"
   fi
 fi
 
 if [ -n "$remove_id" ]; then
-  SOURCES_FILE=/etc/e-nexus/task-intake-sources.json
-  [ -f "$SOURCES_FILE" ] || { echo "NG remove-source：受け口が入っていない" >&2; exit 1; }
-  if /usr/bin/node -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.exit(Object.hasOwn(j,process.argv[2])?0:1)' "$SOURCES_FILE" "$remove_id"; then
-    bash "$SRC/deploy/vps-task-intake/install.sh" remove-source "$remove_id" | sed 's/^/OK remove-source：/'
+  [ -f "$IG_SOURCES" ] || { echo "NG remove-source：受け口が入っていない" >&2; exit 1; }
+  if "$IG_NODE" -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.exit(Object.hasOwn(j,process.argv[2])?0:1)' "$IG_SOURCES" "$remove_id"; then
+    # 失敗して戻す時も、この bot は戻した許可の設定から外したままにする（漏れた鍵を生き返らせない・2026-12-07 監査 2）
+    IG_KEEP_REMOVED="$remove_id"
+    IG_CHANGED=1; IG_EXPECT_RESTART=1
+    { bash "$SRC/deploy/vps-task-intake/install.sh" remove-source "$remove_id" | sed 's/^/OK remove-source：/'; } || intake_fail "remove-source が失敗しました"
   else
     echo "OK remove-source：$remove_id は登録されていない（何もしていない）"
   fi
 fi
 
+# 受け口の最後の確かめ（active・同じ PID・再起動したなら前と違う PID・鍵なしの 401／404）。通らなければ前の版へ戻す（既存の service の比べより先に＝壊れた受け口を残さない）
+# add-source・set-scope・remove-source は再起動の直後に戻る（起動を待たない）ので、待ち受けるまで最大 20 回待つ（2026-12-04：000 の誤った NG）
+# 何も変えなかった回（登録されていない bot の remove だけ等）は確かめも戻しもしない（前からの不調を「新しい版の失敗」と言わない・監査 7）
+if [ "$IG_CHANGED" = 1 ]; then
+  ig_verify || intake_fail "更新の後の確かめに通りませんでした"
+  if [ "$IG_HAD_PREV" = 1 ]; then echo "OK intake：新しい版が動いています（前の版の退避：${IG_DIR}）"; else echo "OK intake：動いています（初めての install・退避なし）"; fi
+fi
+trap - INT TERM
 AFTER="$(pids)"; AFTER_C="$(containers)"
 [ "$BEFORE" = "$AFTER" ] || { echo "NG 既存の service の PID が変わりました：$BEFORE → $AFTER" >&2; exit 1; }
 [ "$BEFORE_C" = "$AFTER_C" ] || { echo "NG container の一覧が変わりました" >&2; exit 1; }
 echo "OK 既存の service と container は変わっていません"
-if [ "$do_intake" = 1 ] || [ -n "$source_id" ] || [ -n "$remove_id" ]; then
-  port="$(sed -n 's/^TASK_INTAKE_PORT=//p' /etc/e-nexus/task-intake.env)"
-  # add-source・set-scope・remove-source は再起動の直後に戻る（起動を待たない）ので、待ち受けるまで最大 20 秒待つ（2026-12-04：000 の誤った NG）
-  c1=; c2=
-  for _ in $(seq 1 20); do
-    c1="$(curl -s -o /dev/null -m 5 -w '%{http_code}' -X POST "http://127.0.0.1:$port/mcp" || true)"
-    c2="$(curl -s -o /dev/null -m 5 -w '%{http_code}' "http://127.0.0.1:$port/" || true)"
-    [ "$c1" = 000 ] || [ "$c2" = 000 ] || break
-    sleep 1
-  done
-  echo "check intake：鍵なし POST /mcp=${c1}（401 が正）・GET /=${c2}（404 が正）・port=${port}"
-  [ "$c1" = 401 ] && [ "$c2" = 404 ] || { echo "NG intake の応答" >&2; exit 1; }
-fi
 echo "RESULT OK"

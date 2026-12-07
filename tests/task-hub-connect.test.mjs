@@ -179,8 +179,12 @@ test('保守の script の形：構文・vps-apply が再起動するのは e-ne
   assert.ok(restarts.length > 0 && restarts.every((u) => u === '"$HB_UNIT"'), restarts.join(','));
   assert.doesNotMatch(apply, /\b(reboot|apt(-get)?\s|ufw|iptables|cloudflared\s+(service|tunnel))\b/);
   // 受け口が入った後は受け渡しの file を消さない（前の回の鍵を Mac が取る前に消さない）・古い受け口の版では bot の鍵を作らない・--intents は必須
-  assert.match(apply, /\[ -f \/etc\/e-nexus\/task-intake\.env \] \|\| rm -f "\$ch_out"/);
-  assert.match(apply, /cmp -s "\$SRC\/deploy\/vps-task-intake\/intake\.mjs" \/opt\/e-nexus-task-intake/);
+  // 2026-12-07：場所は intake-guard.sh の IG_*（既定は本番の /etc/e-nexus/task-intake.env・/opt/e-nexus-task-intake）。test は差し替えて通しで動かす
+  assert.match(apply, /\[ -f "\$IG_ENV" \] \|\| rm -f "\$ch_out"/);
+  assert.match(apply, /cmp -s "\$SRC\/deploy\/vps-task-intake\/intake\.mjs" "\$IG_APP\/deploy\/vps-task-intake\/intake\.mjs"/);
+  const guardSrc = readFileSync(path.join(REPO, 'deploy/vps-task-intake/intake-guard.sh'), 'utf8');
+  assert.match(guardSrc, /IG_ENV="\$\{IG_ENV:-\/etc\/e-nexus\/task-intake\.env\}"/);
+  assert.match(guardSrc, /IG_APP="\$\{IG_APP:-\/opt\/e-nexus-task-intake\}"/);
   assert.doesNotMatch(apply, /grep -q/, 'pipefail の下で grep -q は SIGPIPE で偽の失敗になる');
   const mac = readFileSync(path.join(REPO, 'deploy/vps-task-intake/connect-from-mac.sh'), 'utf8');
   for (const t of [apply, mac]) assert.match(t, /--source には --intents が要ります/);

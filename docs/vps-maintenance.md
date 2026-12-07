@@ -12,7 +12,7 @@ bash deploy/vps-task-intake/connect-from-mac.sh --ssh <user@VPS> [--identity ~/.
   --source grok-commander --intents status.query,task.status,report.morning,note.record,hermes.task
 ```
 
-- 中で `deploy/vps-task-intake/vps-apply.sh` を root で動かす（sudo の password は 1 回）。heartbeat は同じ版なら入れ替えない・入れ替えた後に起きなければ自動で前の版へ戻す。前の版と state は VPS の `/var/lib/e-nexus-maint/<時刻>/`
+- 中で `deploy/vps-task-intake/vps-apply.sh` を root で動かす（sudo の password は 1 回）。heartbeat は同じ版なら入れ替えない・入れ替えた後に起きなければ自動で前の版へ戻す。前の版と state は VPS の `/var/lib/e-nexus-maint/<時刻>/`。受け口（`--intake`・`--source`・`--remove-source`）は 2026-12-07 から、変える前に本体・許可の設定・unit を `/var/lib/e-nexus-maint/<時刻>/intake/` へ写し、失敗（install・scope の変更・最後の確かめ）なら自動で前の版へ戻す（`deploy/vps-task-intake/README.md`「更新の失敗と戻し」。預かった依頼・結果・鍵は戻さない＝変えない）。それより前の版では受け口は退避されなかった
 - 既存の service（Product Hub・audio-processor・cloudflared・tailscaled・docker）の PID と container の起動時刻を前後で比べ、変われば NG
 - Keychain に入るもの：`task-intake-vps-intake`（channel の鍵・新しく作った時だけ）・`task-intake-url`・`task-intake-bot-grok-commander`（Grok Bot へ貼る鍵。貼る時は表示された `security … -w | pbcopy` を使う）
 - 写すのは commit 済みの版だけ（未 commit の変更があれば止まる）
@@ -95,6 +95,6 @@ bash deploy/macos/keychain-edl.sh set task-intake-url          # https://<足し
 
 | 症状 | 戻し方 |
 |---|---|
-| install.sh が NG（既存の service の PID が変わった等） | install.sh は既存を変えないが、NG の内容を写して止める。`deploy/vps-task-intake/README.md`「戻し方」 |
+| install.sh が NG（既存の service の PID が変わった等） | 既存の service は変えない。受け口の更新が失敗した時は vps-apply が前の版（本体・許可の設定・unit）へ自動で戻す（2026-12-07〜）。画面の NG・WARN の行を写して Claude Code へ。`deploy/vps-task-intake/README.md`「更新の失敗と戻し」 |
 | Bot が繋がらない（header を送れない・SSE が要る） | Cloudflare の hostname を消す（入口が消える）。Bot の MCP の設定を外す。設計の見直しは Claude Code が行う |
 | heartbeat の更新の後に受信しない | A の「戻す」 |
