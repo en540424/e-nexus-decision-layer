@@ -19,6 +19,10 @@ test('quickEligible：承認の要らない短い queued の task だけ', () =>
   assert.equal(quickEligible({ ...base, class: 'forbidden' }, h), false);
   assert.equal(quickEligible({ ...base, class: 'ai_check' }, h), false, 'AI の確認で candidate になっていない ai_check は承認が要る');
   assert.equal(quickEligible({ ...base, class: 'ai_check', decision: { gateway: { next: 'candidate' } } }, h), true);
+  for (const i of ['file.search', 'file.read', 'dropbox.read', 'status.query']) assert.equal(quickEligible({ ...base, intent: i }, h), true, i);
+  for (const i of ['note.record', 'draft.write', 'karte.create', 'karte.append', 'schedule.restore', 'schedule.backup', 'mail.digest.ingest', 'report.morning']) {
+    assert.equal(quickEligible({ ...base, class: 'auto', intent: i, decision: { gateway: { next: 'candidate' } } }, h), false, `${i} は quick に含めない（読み取り専用の許可リスト）`);
+  }
   assert.equal(quickEligible({ ...base, state: 'retry_wait' }, h), false, '再試行の途中は 5 分の回だけ');
   assert.equal(quickEligible({ ...base, state: 'awaiting_approval' }, h), false);
   assert.equal(quickEligible({ ...base, timeout_ms: QUICK_MAX_TIMEOUT_MS + 1 }, h), false);

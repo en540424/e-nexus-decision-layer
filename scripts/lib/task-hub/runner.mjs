@@ -30,8 +30,14 @@ export const QUICK_MAX_TIMEOUT_MS = 60_000;
  * quick 回で走らせてよいか：承認の要らない class（auto・AI の確認で candidate になった ai_check）で、queued のまま・
  * timeout が QUICK_MAX_TIMEOUT_MS 以下・handler がある・Hermes ではない。承認待ち・承認済み（human_required）・再試行の途中は 5 分の回だけ
  */
+/** quick 回の許可リスト（2026-12-09・Human 指示）：読み取り専用の intent だけ。書き込み系（note.record・draft.write・karte.*・schedule.*・mail/calendar ingest）は 5 分の回 */
+export const QUICK_INTENTS = new Set([
+  'status.query', 'task.status', 'vault.search', 'vault.read', 'vault.recent',
+  'dropbox.search', 'dropbox.list', 'dropbox.read', 'dropbox.pdf.search', 'file.search', 'file.read',
+]);
 export function quickEligible(task, handler) {
   if (!task || task.state !== 'queued' || !handler) return false;
+  if (!QUICK_INTENTS.has(String(task.intent ?? ''))) return false;
   if (task.class !== 'auto' && task.class !== 'ai_check') return false;
   if (needsApproval(task)) return false;
   if (!Number.isFinite(task.timeout_ms) || task.timeout_ms > QUICK_MAX_TIMEOUT_MS) return false;
