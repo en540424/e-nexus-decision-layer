@@ -22,6 +22,11 @@ Duet から「この資料を修正して PDF にして」と頼むと、次の�
 
 - ai_check の 3 つは、危険の印（flags）がすべて false。そのため Gateway が自動の候補（candidate）にし、Human の承認待ちにならない。`draft.write` と同じ扱い。
 - どれも quick の回の対象には入れていない（5 分ごとの回で動く）。
+- 呼び方（2026-12-12・Claude Chat の MCP 経由の確認の後）：7 つすべてに台帳の `usage`（params の例つきの 1 行）がある。snapshot の capabilities に出て、params の形の誤りでは `result.hint` で返る。
+- 成果物の指定：`gdrive.artifact.link`・`gdrive.artifact.revise` は `artifact_id` か `path` のどちらか 1 つ（両方・どちらも無い時は `params_artifact_id_or_path`）。`gdrive.search` は id を返さないので、Duet は返った path をそのまま渡せる。
+  - path は自分のブランドの `/<BRAND>_AI成果物/…` の下だけ。外は名前を引かずに `gdrive_artifact_not_found`。
+  - 名前から id へは `gdrive.read` と同じ解決（除外・機微・同じ名前が 2 つなら断る）。最後に id と同じ確かめ（この道具が作った物・自分のブランドの root の印）。Human が作った同じ名前の folder の物はここで落ちる。
+- `gdrive.list` は path を省くと一番上（`{"path":"/"}` と同じ）。`gdrive.work.copy` の `from` は省くと `gdrive`。
 
 形式（`format`）は次の 6 つ。
 - `pdf`：編集用の Google ドキュメントを作り、それを PDF に書き出して保存する。編集用も残す。

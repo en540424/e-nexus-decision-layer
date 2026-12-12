@@ -323,3 +323,103 @@ test('gdrive-auth の --client-json：Desktop app の JSON だけを受ける（
   assert.equal(loadClientJson('x', { readFile: () => '{broken' }), null);
   assert.equal(loadClientJson('x', { readFile: () => { throw new Error('ENOENT'); } }), null);
 });
+
+// ---- 2026-12-12 Claude Chat の MCP 経由の確認の後：呼び方（usage・hint）と path での指定 ----
+const G7 = ['gdrive.list', 'gdrive.search', 'gdrive.read', 'gdrive.work.copy', 'gdrive.artifact.save', 'gdrive.artifact.revise', 'gdrive.artifact.link'];
+const month = (w) => new Date(w.env.clock.t + 540 * 60_000).toISOString().slice(0, 7);
+
+test('usage：Drive の 7 つに呼び方の 1 行（params の例つき）があり、snapshot の capabilities に出る', async () => {
+  const { capabilitiesFor } = await import('../scripts/lib/task-hub/snapshot.mjs');
+  const { isHint } = await import('../scripts/lib/task-hub/envelope.mjs');
+  const w = await world();
+  try {
+    for (const i of G7) {
+      const u = w.env.policy.entry(i)?.usage;
+      assert.ok(isHint(u), `${i} に usage が無い・形が違う`);
+      assert.match(u, /\{"[a-z_]+":/, `${i} の usage に params の例が無い`);
+    }
+    const caps = capabilitiesFor(w.env.policy, 'duet-sim', 'biz-b');
+    for (const i of G7) assert.equal(caps.find((c) => c.intent === i)?.usage, w.env.policy.entry(i).usage, i);
+  } finally { await w.close(); }
+});
+
+test('hint：params の形の誤りには result.hint（error.hint）で正しい形を返す（受け取りで断る時も、実行で断る時も）', async () => {
+  const w = await world();
+  try {
+    const r = await w.duet('gdrive.read', {});
+    assert.deepEqual(code(r), ['rejected', 'params_invalid']);
+    assert.equal(r.error.hint, w.env.policy.entry('gdrive.read').usage);
+    for (const [intent, params] of [['gdrive.artifact.link', {}], ['gdrive.artifact.link', { artifact_id: 'x1234567890', path: '/BIZ-B_AI成果物/a.pdf' }], ['gdrive.artifact.revise', { body: 'z' }]]) {
+      const t = await w.duet(intent, params);
+      assert.deepEqual(code(t), ['failed', 'params_artifact_id_or_path'], `${intent} ${JSON.stringify(params)}`);
+      assert.equal(t.error.hint, w.env.policy.entry(intent).usage);
+    }
+    assert.equal(nonReadCalls(w.g).length, 0);
+  } finally { await w.close(); }
+});
+
+test('gdrive.list：path を省くと一番上（{"path":"/"} と同じ・除外は出ない）。work.copy の from は省くと gdrive', async () => {
+  const w = await world();
+  try {
+    const a = await w.duet('gdrive.list', {});
+    const b = await w.duet('gdrive.list', { path: '/' });
+    assert.equal(a.state, 'succeeded', JSON.stringify(a.error));
+    assert.deepEqual(a.result.entries.map((x) => x.name), b.result.entries.map((x) => x.name));
+    assert.ok(!a.result.entries.some((x) => x.name === '私的'));
+    assert.equal(a.result.path, '/');
+    const c = await w.duet('gdrive.work.copy', { path: '/会社/現場/打合せメモ.txt' });
+    assert.equal(c.state, 'succeeded', JSON.stringify(c.error));
+    assert.equal(c.result.source.provider, 'gdrive');
+  } finally { await w.close(); }
+});
+
+test('path での指定：gdrive.search・list が返す path で成果物のリンク・改訂ができる（id と同じ物）', async () => {
+  const w = await world();
+  try {
+    const s = await w.duet('gdrive.artifact.save', { title: '報告書', format: 'md', body: '一版' });
+    assert.equal(s.state, 'succeeded', JSON.stringify(s.error));
+    const p = `/BIZ-B_AI成果物/${month(w)}/${s.result.artifact.name}`;
+    const l = await w.duet('gdrive.artifact.link', { path: p });
+    assert.equal(l.state, 'succeeded', JSON.stringify(l.error));
+    assert.equal(l.result.id, s.result.artifact.id);
+    const r = await w.duet('gdrive.artifact.revise', { path: p, body: '二版' });
+    assert.equal(r.state, 'succeeded', JSON.stringify(r.error));
+    assert.equal(r.result.artifact.version, 2);
+    assert.equal(r.result.previous.id, s.result.artifact.id);
+  } finally { await w.close(); }
+});
+
+test('path での指定の守り：原本・除外・他のブランド・同じ名前の偽の folder・機微の作業コピー・owner でない依頼元は断る（原本は変わらない）', async () => {
+  const w = await world();
+  try {
+    const before = w.originals();
+    // 偽物：Human が作った同じ名前の folder（この道具の印が無い）。成果物の root がまだ無い時
+    w.g.put('/BIZ-B_AI成果物/偽物.pdf', 'fake');
+    assert.deepEqual(code(await w.duet('gdrive.artifact.link', { path: '/BIZ-B_AI成果物/偽物.pdf' })), ['failed', 'gdrive_artifact_not_found']);
+    // 原本（成果物の folder の外）・除外
+    for (const p of ['/会社/現場/見積書.docx', '/私的/日記.txt']) {
+      assert.deepEqual(code(await w.duet('gdrive.artifact.link', { path: p })), ['failed', 'gdrive_artifact_not_found'], p);
+      assert.deepEqual(code(await w.duet('gdrive.artifact.revise', { path: p, body: 'x' })), ['failed', 'gdrive_artifact_not_found'], p);
+    }
+    // 除外の名前（通帳）を含む成果物は、path では引けない（除外は誰にも返さない）
+    const d = await w.duet('gdrive.artifact.save', { title: '通帳の写し', format: 'md', body: 'x' });
+    assert.equal(d.state, 'succeeded', JSON.stringify(d.error));
+    const dp = `/BIZ-B_AI成果物/${month(w)}/${d.result.artifact.name}`;
+    const dl = code(await w.duet('gdrive.artifact.link', { path: dp }));
+    assert.equal(dl[0], 'failed');
+    assert.ok(['gdrive_artifact_not_found', 'gdrive_path_not_allowed'].includes(dl[1]), dl[1]);
+    // 他のブランドの成果物
+    const writer = createGdriveWriter({ credentials: w.g.writeCredentials, api: w.g.base, oauth: w.g.base });
+    const { artifactFolder } = await import('../scripts/lib/task-hub/gdrive-artifact-handlers.mjs');
+    const other = await artifactFolder(writer, { business: 'biz-a', kind: 'month', now: w.env.clock.t, offsetMin: 540 });
+    await writer.upload({ name: '他_v1.md', parentId: other.id, bytes: Buffer.from('y'), mediaType: 'text/markdown', appProperties: { enexus_kind: 'artifact', enexus_series: 't-y', enexus_version: '1', enexus_format: 'md' } });
+    assert.deepEqual(code(await w.duet('gdrive.artifact.link', { path: `/BIZ-A_AI成果物/${month(w)}/他_v1.md` })), ['failed', 'gdrive_artifact_not_found']);
+    // 機微の原本の作業コピー（copy_sensitive が false）
+    assert.deepEqual(code(await w.duet('gdrive.work.copy', { path: '/会社/労務/勤怠.txt' })), ['failed', 'gdrive_copy_sensitive_not_allowed']);
+    // owner でない依頼元（Grok など）は Google に問い合わせる前に断る
+    const calls = w.g.state.calls.length;
+    assert.deepEqual(code(await w.grok('gdrive.artifact.link', { path: `/BIZ-B_AI成果物/${month(w)}/x.md` })), NA);
+    assert.equal(w.g.state.calls.length, calls);
+    assert.deepEqual(w.originals(), before);
+  } finally { await w.close(); }
+});

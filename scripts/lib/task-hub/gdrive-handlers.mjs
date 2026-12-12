@@ -75,7 +75,7 @@ const gdriveList = ({ task, config, signal }) => guarded(async () => {
   const scope = scopeFor(config, task);
   if (!readsAll(scope, task.source)) throw NA(); // owner でない依頼元には何も返さない（Google に問い合わせない）
   const client = driveOf(config);
-  const cur = await resolveDrive(client, scope, task.source, task.params.path, signal);
+  const cur = await resolveDrive(client, scope, task.source, task.params.path ?? '/', signal); // path を省くと一番上（2026-12-12：依頼元が {} で呼べる）
   if (cur.tag !== 'folder') throw new ScopeError('gdrive_not_a_folder');
   const { items, truncated } = await client.children(cur.id, { signal });
   const shown = items.filter((x) => addressable(cur.path, x.name) && visibleFor(scope, task.source, childPath(cur.path, x.name)));

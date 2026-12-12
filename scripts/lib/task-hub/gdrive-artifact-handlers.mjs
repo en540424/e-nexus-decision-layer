@@ -16,11 +16,12 @@
 import { appendFileSync, lstatSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { resolveReal } from '../dropbox/resolve.mjs';
-import { hiddenFor, loadScopes, readsAll, scopeOf as dropboxScopeOf, ScopeError, visibleFor } from '../dropbox/scope.mjs';
+import { hiddenFor, loadScopes, normPath, readsAll, scopeOf as dropboxScopeOf, ScopeError, visibleFor } from '../dropbox/scope.mjs';
 import { resolveInArea, validateFilesConfig } from '../files/local-files.mjs';
 import { FOLDER_MIME, GdriveError } from '../gdrive/client.mjs';
 import { bounded } from './business-handlers.mjs';
 import { driveOf, guarded, resolveDrive, scopeFor } from './gdrive-handlers.mjs';
+import { fail } from './handler-error.mjs';
 
 /** 成果物の folder の名前：ブランド（business）ごと（E-STEP と E-NEXUS は別ブランド・2026-12-12 Human 決定）。例：e-step → E-STEP_AI成果物 */
 export const ROOT_SUFFIX = '_AI成果物';
@@ -112,6 +113,24 @@ async function inArea(writer, id, business, signal) {
   }
   throw NOT_ART();
 }
+/**
+ * 成果物の指定（2026-12-12・Claude Chat の MCP 経由の確認の後）：artifact_id か path のどちらか 1 つ。
+ * Duet は gdrive.search・list が返す path しか知らないことが多い（search は id を返さない）ので path も受ける。守りは id と同じかそれ以上：
+ *   1. path は自分のブランドの成果物の folder（/<BRAND>_AI成果物/…）の下だけ。外（原本・他のブランド）は名前を引かずに断る
+ *   2. 名前から id へは読みの資格情報と gdrive.read と同じ resolveDrive（除外・機微・owner の判定・同じ名前が 2 つなら断る）
+ *   3. 最後に id と同じ inArea（保存の資格情報＝この道具が作った物だけ・root の印が root:<business>）。同じ名前の偽の folder はここで落ちる
+ */
+async function artifactTarget(config, task, writer, signal) {
+  const { artifact_id: id, path: requested } = task.params;
+  if ((id === undefined) === (requested === undefined)) throw fail('params_artifact_id_or_path', { expected: true });
+  if (id !== undefined) return inArea(writer, id, task.business, signal);
+  const p = normPath(requested);
+  if (!p || !p.startsWith(`/${rootNameFor(task.business)}/`)) throw NOT_ART();
+  let cur;
+  try { cur = await resolveDrive(driveOf(config), scopeFor(config, task), task.source, p, signal); } catch (e) { if (e?.code === 'gdrive_not_found') throw NOT_ART(); throw e; }
+  if (cur.tag !== 'file') throw NOT_ART();
+  return inArea(writer, cur.id, task.business, signal);
+}
 function ledger(store, entry) {
   if (!store?.dir) return;
   appendFileSync(path.join(store.dir, 'gdrive-artifacts.jsonl'), `${JSON.stringify(entry)}\n`, { mode: 0o600 });
@@ -197,7 +216,7 @@ const artifactRevise = ({ task, config, store, now, signal }) => guarded(async (
   writableScope(config, task);
   const writer = writerOf(config);
   const t = typeof now === 'function' ? now() : now ?? Date.now();
-  const { file, folderPath, areaShared } = await inArea(writer, task.params.artifact_id, task.business, signal);
+  const { file, folderPath, areaShared } = await artifactTarget(config, task, writer, signal);
   if (areaShared) throw new ScopeError('gdrive_artifact_area_shared');
   const props = file.appProperties;
   if (props.enexus_kind !== 'artifact' || !props.enexus_series) throw NOT_ART();
@@ -219,7 +238,7 @@ const artifactRevise = ({ task, config, store, now, signal }) => guarded(async (
 const artifactLink = ({ task, config, signal }) => guarded(async () => {
   writableScope(config, task);
   const writer = writerOf(config);
-  const { file, folderPath } = await inArea(writer, task.params.artifact_id, task.business, signal);
+  const { file, folderPath } = await artifactTarget(config, task, writer, signal);
   if (!['artifact', 'editable', 'work_copy'].includes(file.appProperties.enexus_kind)) throw NOT_ART();
   const from = /出典：(.*)/.exec(file.description ?? '')?.[1] ?? null;
   return { result: { id: file.id, name: file.name, link: file.link, kind: file.appProperties.enexus_kind, version: Number(file.appProperties.enexus_version) || null, created: file.created ?? null, folder: folderPath, from, shared: file.shared } };
@@ -239,7 +258,7 @@ function assertCopyAllowed(gscope, sensitive) {
   if (sensitive && gscope.copy_sensitive !== true) throw new ScopeError('gdrive_copy_sensitive_not_allowed');
 }
 async function readOriginal(config, task, signal, gscope) {
-  const { from, path: requested } = task.params;
+  const { from = 'gdrive', path: requested } = task.params; // from を省くと Google Drive（2026-12-12）
   if (from === 'gdrive') {
     const scope = scopeFor(config, task);
     if (!readsAll(scope, task.source)) throw NA();
@@ -276,11 +295,12 @@ const workCopy = ({ task, config, store, now, signal }) => guarded(async () => {
   const existing = (await writer.findByApp('enexus_task', task.task_id, { signal })).find((x) => x.appProperties.enexus_kind === 'work_copy');
   const folder = await artifactFolder(writer, { business: task.business, kind: 'work', now: t, offsetMin: config.utc_offset_minutes ?? 540, signal });
   const o = await readOriginal(config, task, signal, gscope); // 原本は読むだけ（読む資格情報）
-  const from = `${task.params.from}:${o.path}`;
+  const provider = task.params.from ?? 'gdrive';
+  const from = `${provider}:${o.path}`;
   const name = `${dayOf(t, config.utc_offset_minutes ?? 540)}_${o.name}`.slice(0, 120);
   const copy = existing ?? await writer.upload({ name, parentId: folder.id, bytes: o.bytes, mediaType: o.mediaType, appProperties: { enexus_kind: 'work_copy', enexus_task: task.task_id }, description: describe({ title: `作業コピー：${o.name}`, from, task, version: 1, now: t }) }, { signal });
   if (!existing) ledger(store, { at: iso(t), intent: task.intent, task_id: task.task_id, source: task.source, business: task.business, artifact_id: copy.id, name: copy.name, folder: folder.path, from, source_modified: o.modified, size: o.bytes.length });
-  return { result: { copy: pub(copy), source: { provider: task.params.from, path: o.path, modified: o.modified }, folder: folder.path, next: 'This is a copy in the AI area (the original is unchanged). Read the original with gdrive.read or dropbox.read, then submit gdrive.artifact.save with the edited text (body, or drafts written by draft.write) and format pdf/docx/gdoc/md; reply with the returned link.' } };
+  return { result: { copy: pub(copy), source: { provider, path: o.path, modified: o.modified }, folder: folder.path, next: 'This is a copy in the AI area (the original is unchanged). Read the original with gdrive.read or dropbox.read, then submit gdrive.artifact.save with the edited text (body, or drafts written by draft.write) and format pdf/docx/gdoc/md; reply with the returned link.' } };
 });
 
 const writeEntry = (run) => ({ resumable: true, group: 'gdrive', run: bounded(run, { writes: true }) });
