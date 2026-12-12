@@ -217,8 +217,8 @@ export function matchRoot(scope, path, kind = 'any') {
   return { root: best, rest: f === foldPath(best) ? [] : p.normalize('NFKC').split('/').slice(foldPath(best).split('/').length) };
 }
 
-/** 名前の部品の一覧（deny_names と同じ検査）を squash した形にする。空・長すぎる・制御文字・多すぎる・1 字・斜線は誤り（閉じる側） */
-function foldedNames(raw) {
+/** 名前の部品の一覧（deny_names と同じ検査）を squash した形にする。空・長すぎる・制御文字・多すぎる・1 字・斜線は誤り（閉じる側）。Google Drive の config も使う */
+export function foldedNames(raw) {
   if (!Array.isArray(raw) || raw.length > 50 || raw.some((x) => typeof x !== 'string' || x.trim() === '' || x.length > 40 || BAD_CHARS.test(x) || INVISIBLE.test(x) || x.includes('/'))) throw new ScopeError('dropbox_config_invalid');
   const folded = raw.map((x) => squash(x));
   if (folded.some((x) => [...x].length < 2 || x.includes('/'))) throw new ScopeError('dropbox_config_invalid');

@@ -6,12 +6,15 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { createDropbox } from '../dropbox/client.mjs';
 import { dropboxCredentials } from '../dropbox/keychain.mjs';
+import { createGdrive } from '../gdrive/client.mjs';
+import { gdriveCredentials as readGdriveCredentials } from '../gdrive/keychain.mjs';
 
 export const DEFAULT_BUSINESS_DIR = path.join(homedir(), 'e-nexus-runtime', 'business-backups');
 
-export function businessServices(config = {}, { credentials = dropboxCredentials, create = createDropbox } = {}) {
+export function businessServices(config = {}, { credentials = dropboxCredentials, create = createDropbox, gdriveCredentials = readGdriveCredentials, createDrive = createGdrive } = {}) {
   const dir = typeof config.business_backup_dir === 'string' && path.isAbsolute(config.business_backup_dir) ? config.business_backup_dir : DEFAULT_BUSINESS_DIR;
   const cache = new Map();
+  let drive = null;
   return {
     backupDir: dir,
     historyDir: dir,
@@ -22,6 +25,15 @@ export function businessServices(config = {}, { credentials = dropboxCredentials
         cache.set(role, create({ role, credentials: c }));
       }
       return cache.get(role);
+    },
+    /** Google Drive の読みの client（2026-12-12・drive.readonly だけ）。Keychain は Drive の handler が動く時にだけ読む */
+    gdrive() {
+      if (!drive) {
+        const c = gdriveCredentials();
+        if (!c) { const e = new Error('not_configured'); e.code = 'not_configured'; throw e; }
+        drive = createDrive({ credentials: c });
+      }
+      return drive;
     },
   };
 }

@@ -21,6 +21,7 @@ import { nextStepOf, nextStepsFor } from './next-step.mjs';
 import { BUSINESS_HANDLERS } from './business-handlers.mjs';
 import { VAULT_HANDLERS } from './vault-handlers.mjs';
 import { FILE_HANDLERS } from './file-handlers.mjs';
+import { GDRIVE_HANDLERS } from './gdrive-handlers.mjs';
 import { hostMetrics } from '../host-metrics.mjs';
 
 export { fail, HandlerError };
@@ -338,4 +339,5 @@ export const HANDLERS = Object.freeze({
   ...BUSINESS_HANDLERS,
   ...VAULT_HANDLERS, // 2026-12-07：Vault を読むだけ（origin/master・config.vault の範囲）
   ...FILE_HANDLERS, // 2026-12-07：Mac の許可した folder を読む・AI 作業領域へ下書き（config.files の範囲）
+  ...GDRIVE_HANDLERS, // 2026-12-12：Google Drive を読むだけ（drive.readonly・config.gdrive の範囲）
 });

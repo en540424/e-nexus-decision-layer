@@ -55,6 +55,9 @@ async function world(biz = BIZ) {
   read.put('/Other/写真.txt', txt('写真のメモ'));
   read.put('/Other/36協定届.txt', txt('協定'));
   read.put('/Other/請負協定.txt', txt('請負'));
+  read.put('/Biz/現場/口座振替依頼書.txt', txt('口座'));
+  read.put('/Biz/現場/通帳コピー.txt', txt('通帳'));
+  read.put('/Scan/2026-01-01.pdf', Buffer.from('%PDF-1.4 fake'));
   const reader = read.client(createDropbox);
   const services = { backupDir: dir, historyDir: dir, dropbox: () => reader };
   const src = (ch) => ({ channels: [ch], businesses: ['biz-b'], intents: ['task.status', ...READS] });
@@ -82,7 +85,7 @@ test('一覧：owner（duet・human-cli）は Dropbox の一番上を一覧で�
     for (const who of ['duet', 'human']) {
       const t = await w[who]('dropbox.list', { path: '/' });
       assert.equal(t.state, 'succeeded', who);
-      assert.deepEqual(names(t), ['Biz', 'Copy', 'Other'], who);
+      assert.deepEqual(names(t), ['Biz', 'Copy', 'Other', 'Scan'], who);
     }
     assert.deepEqual(code(await w.grok('dropbox.list', { path: '/' })), NA);
   } finally { await w.close(); }
@@ -94,7 +97,7 @@ test('一覧：owner は read_roots の外も一覧できる・grok は read_roo
     assert.deepEqual(names(await w.duet('dropbox.list', { path: '/Other' })), ['36協定届.txt', '写真.txt', '請負協定.txt']);
     assert.deepEqual(code(await w.grok('dropbox.list', { path: '/Other' })), NA);
     assert.deepEqual(names(await w.grok('dropbox.list', { path: '/Biz/現場' })), ['台帳.txt'], 'external の名前の語（安全書類）・機微の名前（sensitive_names の社内書類）は grok に出さない');
-    assert.deepEqual(names(await w.duet('dropbox.list', { path: '/Biz/現場' })), ['台帳.txt', '安全書類_A.txt', '社内書類_控え.txt'].sort(), 'owner には external の絞り込みを使わない・機微も返す');
+    assert.deepEqual(names(await w.duet('dropbox.list', { path: '/Biz/現場' })), ['台帳.txt', '安全書類_A.txt', '社内書類_控え.txt', '口座振替依頼書.txt', '通帳コピー.txt'].sort(), 'owner には external の絞り込みを使わない・機微（社内書類・口座・通帳〈この config では deny_names に無い〉）も返す');
     const biz = names(await w.duet('dropbox.list', { path: '/Biz' }));
     assert.ok(!biz.includes('角印.png') && !biz.includes('会　社') && biz.includes('現場'), `config の deny_names（角印）と deny_roots（会　社）は owner の一覧にも出さない：${biz}`);
   } finally { await w.close(); }
@@ -293,4 +296,22 @@ test('read_all の無い business では owner_sources が効かない（今ま�
   assert.equal(isOwner(scope, 'duet-sim'), false);
   assert.equal(isOwner(scope, 'human-cli'), true);
   assert.equal(readsAll(scope, 'human-cli'), false);
+});
+
+test('Human 回答（2026-12-12）：スキャンのフォルダは機微（owner だけ）で、Mac の端末の PDF 検索はそのまま使える／口座は機微・通帳は除外', async () => {
+  const scanBiz = { ...BIZ, read_roots: [...BIZ.read_roots, '/Scan'], pdf_roots: ['/Scan'], sensitive_roots: [...BIZ.sensitive_roots, '/Scan'], deny_names: ['角印', '通帳', 'キャッシュカード'] };
+  const w = await world(scanBiz);
+  try {
+    // 口座：コードの機微の語＝owner には返す・grok には断る。通帳：config の deny_names＝owner にも返さない
+    for (const who of ['duet', 'human']) assert.equal((await w[who]('dropbox.read', { path: '/Biz/現場/口座振替依頼書.txt' })).state, 'succeeded', who);
+    assert.deepEqual(code(await w.grok('dropbox.read', { path: '/Biz/現場/口座振替依頼書.txt' })), NA);
+    for (const who of ['duet', 'human', 'grok']) assert.deepEqual(code(await w[who]('dropbox.read', { path: '/Biz/現場/通帳コピー.txt' })), NA, who);
+    assert.deepEqual(names(await w.duet('dropbox.list', { path: '/Biz/現場' })).filter((n) => /口座|通帳/.test(n)), ['口座振替依頼書.txt']);
+    // スキャン：owner（duet）は一覧できる・grok は断る・Mac の端末の PDF 検索は今までどおり
+    assert.deepEqual(names(await w.duet('dropbox.list', { path: '/Scan' })), ['2026-01-01.pdf']);
+    assert.deepEqual(code(await w.grok('dropbox.list', { path: '/Scan' })), NA);
+    const pdf = await w.human('dropbox.pdf.search', { path: '/Scan', query: '2026' });
+    assert.equal(pdf.state, 'succeeded', JSON.stringify(pdf.error));
+    assert.deepEqual((pdf.result?.candidates ?? []).map((c) => c.path), ['/Scan/2026-01-01.pdf']);
+  } finally { await w.close(); }
 });
