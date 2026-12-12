@@ -18,6 +18,13 @@ const TABLE = Object.freeze([
   [/^dropbox_path_(?:not_found|ambiguous|invalid)$/, STEP('requester', 'new_key', 'path が見つからないか 1 つに決まらない。dropbox.list で上の階層の名前を確かめてから、新しい key で出し直す')],
   [/^(?:forbidden_intent|intent_not_allowed|business_not_allowed|channel_not_allowed|unknown_source)$/, STEP('human', 'no', 'この依頼元には許されていない依頼。使えるようにするには Human の承認が要る（出し直さない）')],
   [/^dropbox_(?:id_not_readable|path_not_allowed|read_only|pdf_local_only|business_not_enabled|config_denied_name|output_kind)$/, STEP('human', 'no', '許可の範囲の外（読ませない場所・書かない設定・Mac だけの処理）。広げるには Human の承認が要る（出し直さない）')],
+  // Google Drive（2026-12-12）
+  [/^gdrive_(?:path_not_found|not_found|path_ambiguous|path_invalid|not_a_folder|read_not_a_file|artifact_not_found|draft_not_found|draft_type_invalid|title_invalid|format_invalid|artifact_content_invalid|id_invalid)$/, STEP('requester', 'new_key', 'path・id・本文の指定の誤り。gdrive.list・gdrive.search（成果物は gdrive.artifact.link）で確かめてから、新しい key で出し直す')],
+  [/^gdrive_artifact_remote_image$/, STEP('requester', 'new_key', '本文に外の画像の参照（![](https://…)・<img・src=）がある。外の画像を除いて、新しい key で出し直す')],
+  [/^gdrive_(?:draft_too_large|read_too_large|too_large)$/, STEP('requester', 'new_key', '大きすぎる。分けて（下書きは 512 KiB まで・file は 16 MiB まで）新しい key で出し直す')],
+  [/^gdrive_(?:path_not_allowed|business_not_enabled|artifacts_not_enabled|copy_sensitive_not_allowed|artifact_area_shared|drafts_not_configured|draft_not_allowed|copy_type_not_supported|read_type_not_supported)$/, STEP('human', 'no', '許可の範囲の外か、Mac の設定で使えない（除外・機微・成果物の保存が無効・成果物の folder が共有されている など）。広げるには Human の判断が要る（出し直さない）')],
+  [/^gdrive_(?:auth|scope_too_broad|scope_missing|not_configured|write_not_configured|forbidden|config_invalid|storage_full)$/, STEP('human', 'no', 'Google Drive の資格情報・設定・容量の問題（ログインの期限切れなら Mac で node scripts/gdrive-auth.mjs をやり直す・容量切れは Drive の整理）。出し直しても同じ')],
+  [/^gdrive_(?:timeout|network|unavailable|rate_limited|export_invalid)$/, STEP('wait', 'later', '一時的な失敗（時間切れ・回線・混雑）。数分おいて新しい key で 1 回だけ出し直す')],
   [/^rejected_by_human$/, STEP('human', 'no', 'Mac で Human が却下した。同じ依頼は出し直さず、理由を Human に聞く')],
   [/^dismissed_by_human$/, STEP('human', 'no', '止まった依頼を Human が確認して閉じた。必要なら Human に確かめてから新しい key で出す')],
   [/^awaiting_approval$/, STEP('human', 'no', 'Mac で Human の承認を待っている。承認されるまで実行しない。出し直さず、後で get_task_status で状態を見る')],

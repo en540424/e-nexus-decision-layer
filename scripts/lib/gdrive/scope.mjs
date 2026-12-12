@@ -7,6 +7,8 @@
  *       "sensitive_roots": ["/<path>", …],                          機微：owner_sources の依頼元にだけ返す
  *       "sensitive_names": ["<名前の部品>", …],                     機微（コードの人事・労務の語の下限に足す）
  *       "owner_sources":   ["human-cli", "duet-commander"]          省略時は human-cli だけ
+ *       "artifacts":       true                                        成果物の保存を使う（省略時 false・docs/gdrive-artifacts.md）
+ *       "copy_sensitive":  false                                       機微の原本を作業コピーに写すか（省略時 false）
  *   } } }
  *
  * read_all は常に true（Drive は全体を読む方式だけ）。read_roots は無い＝owner でない依頼元（Grok など）には何も返さない（visibleFor が false）。
@@ -15,7 +17,7 @@
 import { DEFAULT_OWNER_SOURCES, foldedNames, normPath, ScopeError } from '../dropbox/scope.mjs';
 
 const BUSINESS_RE = /^[a-z0-9][a-z0-9-]{1,47}$/;
-const KEYS = new Set(['deny_roots', 'deny_names', 'sensitive_roots', 'sensitive_names', 'owner_sources']);
+const KEYS = new Set(['deny_roots', 'deny_names', 'sensitive_roots', 'sensitive_names', 'owner_sources', 'artifacts', 'copy_sensitive']);
 const bad = () => new ScopeError('gdrive_config_invalid');
 
 export function loadDriveScopes(cfg) {
@@ -30,6 +32,7 @@ export function loadDriveScopes(cfg) {
       return Object.freeze(v.map((x) => { const n = normPath(x); if (!n) throw bad(); return n; }));
     };
     const names = (k) => { try { return foldedNames(s[k] ?? []); } catch { throw bad(); } };
+    if ((s.artifacts !== undefined && typeof s.artifacts !== 'boolean') || (s.copy_sensitive !== undefined && typeof s.copy_sensitive !== 'boolean')) throw bad();
     let owners = DEFAULT_OWNER_SOURCES;
     if (s.owner_sources !== undefined) {
       const o = s.owner_sources;
@@ -47,6 +50,8 @@ export function loadDriveScopes(cfg) {
       sensitive_roots: list('sensitive_roots'),
       sensitive_names: names('sensitive_names'),
       owner_sources: owners,
+      artifacts: s.artifacts === true, // 成果物の保存（gdrive.work.copy・artifact.*）をこの business で使うか（2026-12-12）
+      copy_sensitive: s.copy_sensitive === true, // 機微の原本を作業コピーに写してよいか（既定 false・Human が決める）
     }));
   }
   return out;

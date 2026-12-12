@@ -33,14 +33,21 @@ export const qString = (s) => String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\
 const errorCode = (status, j) => {
   if (status === 401) return 'gdrive_auth';
   if (status === 404) return 'gdrive_not_found';
-  if (status === 403) return /rate|quota/i.test(String(j?.error?.message ?? '')) ? 'gdrive_rate_limited' : 'gdrive_forbidden';
+  if (status === 403) {
+    const why = `${String(j?.error?.message ?? '')} ${JSON.stringify(j?.error?.errors ?? '')}`;
+    if (/storageQuotaExceeded|storage quota/i.test(why)) return 'gdrive_storage_full'; // 容量切れ：待っても直らない（混雑と分ける・L1 実装後）
+    return /rateLimitExceeded|userRateLimit|rate limit|quota/i.test(why) ? 'gdrive_rate_limited' : 'gdrive_forbidden';
+  }
   if (status === 429) return 'gdrive_rate_limited';
   if (status >= 500) return 'gdrive_unavailable';
   return 'gdrive_bad_request';
 };
 const item = (f) => ({ id: f.id, name: f.name, mimeType: f.mimeType, tag: f.mimeType === FOLDER_MIME ? 'folder' : 'file', parents: Array.isArray(f.parents) ? f.parents : [], ...(f.size !== undefined ? { size: Number(f.size) } : {}), ...(f.modifiedTime ? { modified: f.modifiedTime } : {}) });
 
-export function createGdrive({ credentials, fetchImpl = fetch, api = API, oauth = OAUTH, timeoutMs = 30_000, now = () => Date.now() }) {
+/**
+ * token の更新と HTTP の共通の部品（読みの client・書きの client が使う）。checkScope：token の応答の scope を確かめる関数（null＝よい・それ以外は code）
+ */
+export function createSession({ credentials, fetchImpl = fetch, api = API, oauth = OAUTH, timeoutMs = 30_000, now = () => Date.now(), checkScope = checkGrantedScope }) {
   if (!credentials?.clientId || !credentials?.refreshToken) throw new GdriveError('not_configured');
   let token = null;
   let tokenUntil = 0;
@@ -66,8 +73,8 @@ export function createGdrive({ credentials, fetchImpl = fetch, api = API, oauth 
     const body = new URLSearchParams({ grant_type: 'refresh_token', refresh_token: credentials.refreshToken, client_id: credentials.clientId, ...(credentials.clientSecret ? { client_secret: credentials.clientSecret } : {}) });
     const { res, j } = await call(`${oauth}/token`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body }, signal, asJson);
     if (!res.ok || typeof j?.access_token !== 'string') throw new GdriveError(res.status === 400 || res.status === 401 ? 'gdrive_auth' : errorCode(res.status, j), { status: res.status, retryable: res.status >= 500 });
-    // 応答に scope が無い時も使わない（drive.readonly だけであることを確かめられない＝閉じる側）
-    const bad = checkGrantedScope(j.scope);
+    // 応答に scope が無い時も使わない（許された scope だけであることを確かめられない＝閉じる側）
+    const bad = checkScope(j.scope);
     if (bad) throw new GdriveError(bad);
     token = j.access_token;
     tokenUntil = now() + Math.max(60, Number(j.expires_in) || 3600) * 1000 - 120_000;
@@ -88,7 +95,19 @@ export function createGdrive({ credentials, fetchImpl = fetch, api = API, oauth 
       return b;
     }, timeoutMs * 4);
   }
-  const idOk = (id) => { if (id !== 'root' && !ID_RE.test(String(id))) throw new GdriveError('gdrive_id_invalid'); return encodeURIComponent(id); };
+  /** 書きの client だけが使う：JSON か multipart の本文で POST（files.create）。PATCH・DELETE は作らない */
+  async function postJson(pathAndQuery, { body, contentType = 'application/json' }, signal) {
+    const { res, j } = await call(`${api}${pathAndQuery}`, { method: 'POST', headers: { authorization: `Bearer ${await accessToken(signal)}`, 'content-type': contentType }, body }, signal, asJson, timeoutMs * 4);
+    if (!res.ok) throw new GdriveError(errorCode(res.status, j), { status: res.status, retryable: res.status === 429 || res.status >= 500 });
+    return j;
+  }
+  return { getJson, getBytes, postJson };
+}
+
+export const idOk = (id) => { if (id !== 'root' && !ID_RE.test(String(id))) throw new GdriveError('gdrive_id_invalid'); return encodeURIComponent(id); };
+
+export function createGdrive(opts) {
+  const { getJson, getBytes } = createSession({ ...opts, checkScope: checkGrantedScope });
   const listQ = async (q, { pageSize = 200, maxPages = 10, signal } = {}) => {
     const out = [];
     let pageToken = null;

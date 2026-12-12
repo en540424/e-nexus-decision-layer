@@ -21,23 +21,23 @@ const SEARCH_MAX = 30;
 const NA = () => new ScopeError('gdrive_path_not_allowed');
 /** 想定外（runner の回路遮断に数える）：資格情報・権限・Google の障害だけ。範囲の外・見つからない・形の誤りは依頼の側の問題 */
 const UNEXPECTED = new Set(['gdrive_auth', 'gdrive_forbidden', 'gdrive_unavailable', 'gdrive_scope_too_broad', 'gdrive_scope_missing']);
-async function guarded(fn) {
+export async function guarded(fn) {
   try { return await fn(); } catch (e) {
     let code = String(e?.code ?? '');
     if (e instanceof XlsxError || e instanceof PdfError) code = code.replace(/^dropbox_/, 'gdrive_');
-    if (e instanceof ScopeError || e instanceof GdriveError || e instanceof XlsxError || e instanceof PdfError || /^gdrive_|^not_configured$/.test(code)) {
+    if (e instanceof ScopeError || e instanceof GdriveError || e instanceof XlsxError || e instanceof PdfError || /^gdrive_|^dropbox_|^not_configured$/.test(code)) {
       const c = code === 'not_configured' ? 'gdrive_not_configured' : code.slice(0, 40);
       throw fail(c, { retryable: e.retryable === true, expected: !UNEXPECTED.has(c) });
     }
     throw e;
   }
 }
-function driveOf(config) {
+export function driveOf(config) {
   const s = config?.services;
   if (typeof s?.gdrive !== 'function') throw fail('gdrive_not_configured', { expected: true });
   return s.gdrive();
 }
-const scopeFor = (config, task) => driveScopeOf(loadDriveScopes(config.gdrive), task.business);
+export const scopeFor = (config, task) => driveScopeOf(loadDriveScopes(config.gdrive), task.business);
 const childPath = (base, name) => `${base === '/' ? '' : base}/${name}`;
 /** 指せる名前か（「/」を含む名前・空・見えない文字などは normPath が拒む） */
 const addressable = (base, name) => typeof name === 'string' && !name.includes('/') && Boolean(normPath(childPath(base, name)));
@@ -46,7 +46,7 @@ const addressable = (base, name) => typeof name === 'string' && !name.includes('
  * 依頼の path を Drive の項目に直す：{ id, path, tag, mimeType, … }。
  * owner でない依頼元・隠す場所は、Google に問い合わせる前に gdrive_path_not_allowed。各段で隠す子を先に除いてから突き合わせる（畳んだ形が先・無ければ空白を詰めた形。ただ 1 つの時だけ）
  */
-async function resolveDrive(client, scope, source, requested, signal) {
+export async function resolveDrive(client, scope, source, requested, signal) {
   if (requested === '/') {
     if (!readsAll(scope, source)) throw NA();
     return { id: 'root', path: '/', tag: 'folder', mimeType: FOLDER_MIME };

@@ -62,18 +62,21 @@ Google の公式の説明（2026-12-12 に読んだもの）：
    - ユーザー サポートメール：自分
    - 対象：「外部」
    - 連絡先：自分
-4. 「データアクセス」→「スコープを追加または削除」→ 絞り込みに `drive.readonly` →「…/auth/drive.readonly」にだけ印を付ける →「更新」→「保存」。
+4. 「データアクセス」→「スコープを追加または削除」で、次の 2 つにだけ印を付ける →「更新」→「保存」。
+   - 絞り込みに `drive.readonly` →「…/auth/drive.readonly」
+   - 絞り込みに `drive.file` →「…/auth/drive.file」（成果物の保存用・`docs/gdrive-artifacts.md`）
 5. 「対象」で、次のどちらかを選ぶ。
    - 7 日で切れないようにする：「アプリを公開」→「本番環境」にする。
    - テスト中のまま使う：「テストユーザー」→「Add users」で自分のアドレスを足す。この場合、7 日ごとに手順 7 をやり直す。
-6. 「クライアント」→「クライアントを作成」→ アプリケーションの種類「デスクトップ アプリ」→ 名前 `mac-mini` →「作成」。表示されたクライアント ID とクライアント シークレットは、Claude（チャット・Claude Code）に貼らない。
+6. 「クライアント」→「クライアントを作成」→ アプリケーションの種類「デスクトップ アプリ」→ 名前 `mac-mini-read` →「作成」。もう 1 回、同じ手順で名前 `mac-mini-write` も作る（成果物の保存用。分けておくと、片方だけ取り消せる）。表示されたクライアント ID とクライアント シークレットは、Claude（チャット・Claude Code）に貼らない。
 7. Mac の Terminal で `node ~/e-nexus-runtime/e-nexus-decision-layer/scripts/gdrive-auth.mjs` を実行する。
-   - クライアント ID とシークレットを貼る（画面には出ない）。
+   - `mac-mini-read` のクライアント ID とシークレット、続けて `mac-mini-write` の ID とシークレットを貼る（画面には出ない。同じクライアントで済ませる時は、保存用の ID の所で何も入れずに Enter）。ブラウザの許可は 2 回出る（【1】読み取り → 【2】成果物の保存）。
    - ブラウザでアカウントを選ぶ。
    - 「このアプリは Google で確認されていません」が出たら「詳細」→「E-NEXUS Drive Read（安全ではないページ）に移動」。
-   - 「Google ドライブのすべてのファイルの表示とダウンロード」だけが出ていることを確かめて「続行」。
-   - Terminal に「保存しました。My Drive の一番上の項目：N 件」と出れば終わり。
-8. `node ~/e-nexus-runtime/e-nexus-decision-layer/scripts/gdrive-auth.mjs --status` で、3 項目が「あり」になっていることを確かめる。
+   - 【1】ではドライブのファイルの表示とダウンロード（読み取り）だけ、【2】ではこのアプリで使うファイルだけ（drive.file）を求める説明が出ていることを確かめて「続行」。画面の文言は Google が決める（未確認）。
+   - drive.file の Google の説明に「削除」が含まれていても、それは範囲の説明。この道具には削除の関数が無い。
+   - Terminal の最後に「結果：read＝保存した・write＝保存した」と出れば終わり。
+8. `node ~/e-nexus-runtime/e-nexus-decision-layer/scripts/gdrive-auth.mjs --status` で、read と write の 3 項目ずつ（計 6 項目）が「あり」になっていることを確かめる。
 
 戻し方：
 - Google の「アカウント → セキュリティ → サードパーティのアプリとサービス」で、アクセスを外す。
