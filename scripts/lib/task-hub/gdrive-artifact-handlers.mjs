@@ -8,7 +8,7 @@
  *
  * 守り（文ではなく、次で強制）：
  *   Google 側：書くのは drive.file の資格情報だけ（app が作った物にしか触れない＝Human が置いた原本は、この資格情報では読めず変えられない）
- *   Mac 側：作るのは成果物の folder（<root>/Duet/<BUSINESS>/<年-月>・作業コピー）の中だけ。改訂・リンクは成果物の folder の中の、app が作った物だけ
+ *   Mac 側：作るのは成果物の folder（<BUSINESS>_AI成果物/<年-月>・<BUSINESS>_AI成果物/作業コピー。ブランドごとに別の folder・2026-12-12 Human 決定）の中だけ。改訂・リンクは成果物の folder の中の、app が作った物だけ
  *   道：書く client に更新・削除・ゴミ箱・移動・共有・権限の関数が無い。公開リンクも共有も作らない（リンクは所有者本人が開くための webViewLink だけ）
  *   依頼元：owner_sources の依頼元だけ（Grok などは Google に問い合わせる前に断る）。business の gdrive.artifacts が true の時だけ
  *   記録：store の gdrive-artifacts.jsonl に、いつ・誰の依頼（source・task）・何から（出典）・どこへ（id・folder・版）を残す。本文は残さない
@@ -22,7 +22,8 @@ import { FOLDER_MIME, GdriveError } from '../gdrive/client.mjs';
 import { bounded } from './business-handlers.mjs';
 import { driveOf, guarded, resolveDrive, scopeFor } from './gdrive-handlers.mjs';
 
-export const DEFAULT_ROOT_NAME = 'E-NEXUS_AI成果物';
+/** 成果物の folder の名前：ブランド（business）ごと（E-STEP と E-NEXUS は別ブランド・2026-12-12 Human 決定）。例：e-step → E-STEP_AI成果物 */
+export const ROOT_SUFFIX = '_AI成果物';
 const NAME_OK = /^[^/\\\u0000-\u001f\u007f]{1,80}$/;
 const DRAFT_TOTAL_MAX = 512 * 1024;
 const COPY_MAX_BYTES = 16 * 1024 * 1024;
@@ -50,12 +51,6 @@ function writerOf(config) {
   if (typeof s?.gdriveWriter !== 'function') { const e = new Error('not_configured'); e.code = 'gdrive_write_not_configured'; throw e; }
   try { return s.gdriveWriter(); } catch (e) { if (e?.code === 'not_configured') { const x = new Error('gdrive_write_not_configured'); x.code = 'gdrive_write_not_configured'; throw x; } throw e; }
 }
-function rootNameOf(config) {
-  const n = config?.gdrive?.artifact_root;
-  if (n === undefined) return DEFAULT_ROOT_NAME;
-  if (typeof n !== 'string' || !NAME_OK.test(n) || n.trim() !== n) throw new ScopeError('gdrive_config_invalid');
-  return n;
-}
 /** owner の依頼元で、成果物の保存が有効な business か。scope を返す */
 function writableScope(config, task) {
   const scope = scopeFor(config, task);
@@ -64,6 +59,7 @@ function writableScope(config, task) {
   return scope;
 }
 const label = (business) => business.toUpperCase();
+export const rootNameFor = (business) => `${label(business)}${ROOT_SUFFIX}`;
 const monthOf = (now, offsetMin = 540) => new Date(now + offsetMin * 60_000).toISOString().slice(0, 7);
 const dayOf = (now, offsetMin = 540) => new Date(now + offsetMin * 60_000).toISOString().slice(0, 10).replace(/-/g, '');
 const iso = (ms) => new Date(ms).toISOString();
@@ -79,15 +75,17 @@ async function ensureFolder(writer, parentId, name, role, signal) {
  * 中に作る物（作業コピー＝原本の写しを含む）が共有を継承する＝作る前に、root から葉までのどれかが共有されていたら断る（止めるのは Mac 側）
  */
 const assertNotShared = (folders) => { if (folders.some((f) => f.shared === true)) throw new ScopeError('gdrive_artifact_area_shared'); };
-/** 成果物の folder：<root>/Duet/<BUSINESS>/<年-月> か <root>/Duet/<BUSINESS>/作業コピー。{ id, path } */
-export async function artifactFolder(writer, { business, kind, now, rootName, offsetMin, signal }) {
-  const root = await ensureFolder(writer, 'root', rootName, 'root', signal);
-  const duet = await ensureFolder(writer, root.id, 'Duet', 'duet', signal);
-  const biz = await ensureFolder(writer, duet.id, label(business), `biz:${business}`, signal);
+/**
+ * 成果物の folder：<BUSINESS>_AI成果物/<年-月> か <BUSINESS>_AI成果物/作業コピー。{ id, path }
+ * root の印は business ごと（enexus_area＝root:<business>）＝別のブランドの root を使い回さない
+ */
+export async function artifactFolder(writer, { business, kind, now, rootName = rootNameFor(business), offsetMin, signal }) {
+  if (typeof rootName !== 'string' || !NAME_OK.test(rootName)) throw new ScopeError('gdrive_config_invalid');
+  const root = await ensureFolder(writer, 'root', rootName, `root:${business}`, signal);
   const leafName = kind === 'work' ? '作業コピー' : monthOf(now, offsetMin);
-  const leaf = await ensureFolder(writer, biz.id, leafName, kind === 'work' ? `work:${business}` : `month:${business}:${leafName}`, signal);
-  assertNotShared([root, duet, biz, leaf]);
-  return { id: leaf.id, path: `${rootName}/Duet/${label(business)}/${leafName}` };
+  const leaf = await ensureFolder(writer, root.id, leafName, kind === 'work' ? `work:${business}` : `month:${business}:${leafName}`, signal);
+  assertNotShared([root, leaf]);
+  return { id: leaf.id, path: `${rootName}/${leafName}` };
 }
 /** その id が成果物の folder（app が作った root の下）の中か。app が作った物でなければ Google が見せない（gdrive_not_found）＝成果物でない */
 async function inArea(writer, id, business, signal) {
@@ -104,9 +102,10 @@ async function inArea(writer, id, business, signal) {
     try { p = await writer.get(pid, { signal }); } catch (e) { if (e instanceof GdriveError && /not_found|forbidden/.test(e.code)) throw NOT_ART(); throw e; }
     names.unshift(p.name);
     if (p.shared === true) shared = true;
-    if (p.appProperties.enexus_area === 'root') {
-      // business の folder の下か（他の business の成果物は扱わない）
-      if (!names[2] || names[1] !== 'Duet' || names[2] !== label(business)) throw NOT_ART();
+    const area = p.appProperties.enexus_area;
+    if (typeof area === 'string' && (area === 'root' || area.startsWith('root:'))) {
+      // その business の root の下か（他のブランドの成果物は扱わない・古い形の root も扱わない）
+      if (area !== `root:${business}` || names.length < 2) throw NOT_ART();
       return { file, folderPath: names.join('/'), areaShared: shared };
     }
     cur = p;
@@ -191,7 +190,7 @@ const artifactSave = ({ task, config, store, now, signal }) => guarded(async () 
   writableScope(config, task);
   const writer = writerOf(config);
   const body = textOf(config, task, task.params);
-  return { result: await saveArtifact({ writer, task, business: task.business, rootName: rootNameOf(config), now: typeof now === 'function' ? now() : now ?? Date.now(), body, offsetMin: config.utc_offset_minutes ?? 540, store, signal }) };
+  return { result: await saveArtifact({ writer, task, business: task.business, now: typeof now === 'function' ? now() : now ?? Date.now(), body, offsetMin: config.utc_offset_minutes ?? 540, store, signal }) };
 });
 
 const artifactRevise = ({ task, config, store, now, signal }) => guarded(async () => {
@@ -275,7 +274,7 @@ const workCopy = ({ task, config, store, now, signal }) => guarded(async () => {
   const writer = writerOf(config);
   const t = typeof now === 'function' ? now() : now ?? Date.now();
   const existing = (await writer.findByApp('enexus_task', task.task_id, { signal })).find((x) => x.appProperties.enexus_kind === 'work_copy');
-  const folder = await artifactFolder(writer, { business: task.business, kind: 'work', now: t, rootName: rootNameOf(config), offsetMin: config.utc_offset_minutes ?? 540, signal });
+  const folder = await artifactFolder(writer, { business: task.business, kind: 'work', now: t, offsetMin: config.utc_offset_minutes ?? 540, signal });
   const o = await readOriginal(config, task, signal, gscope); // 原本は読むだけ（読む資格情報）
   const from = `${task.params.from}:${o.path}`;
   const name = `${dayOf(t, config.utc_offset_minutes ?? 540)}_${o.name}`.slice(0, 120);

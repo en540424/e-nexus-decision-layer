@@ -73,7 +73,7 @@ const NA = ['failed', 'gdrive_path_not_allowed'];
 const nonReadCalls = (g) => g.state.calls.filter((c) => c.method !== 'GET' && c.path !== '/token');
 const folderPath = (g, id) => { const out = []; let x = g.items.get(id); while (x && x.id !== 'ROOT') { out.unshift(x.name); x = g.items.get(x.parents[0]); } return `/${out.join('/')}`; };
 
-test('成果物の保存：本文（Markdown）を PDF にして、成果物の folder（E-NEXUS_AI成果物/Duet/<business>/<年-月>）へ新しく作る・編集用の Google ドキュメントも残す・リンクを返す', async () => {
+test('成果物の保存：本文（Markdown）を PDF にして、成果物の folder（<BUSINESS>_AI成果物/<年-月>・ブランドごと）へ新しく作る・編集用の Google ドキュメントも残す・リンクを返す', async () => {
   const w = await world();
   try {
     const before = w.originals();
@@ -86,7 +86,7 @@ test('成果物の保存：本文（Markdown）を PDF にして、成果物の 
     const pdf = w.g.items.get(a.id);
     assert.equal(pdf.mimeType, 'application/pdf');
     assert.ok(pdf.bytes.toString('utf8').startsWith('%PDF-'));
-    assert.equal(folderPath(w.g, pdf.parents[0]), `/E-NEXUS_AI成果物/Duet/BIZ-B/${new Date(w.env.clock.t + 540 * 60_000).toISOString().slice(0, 7)}`);
+    assert.equal(folderPath(w.g, pdf.parents[0]), `/BIZ-B_AI成果物/${new Date(w.env.clock.t + 540 * 60_000).toISOString().slice(0, 7)}`);
     assert.equal(w.g.items.get(t.result.editable.id).mimeType, GDOC);
     assert.deepEqual(w.originals(), before, '原本は変わらない');
     assert.deepEqual(nonReadCalls(w.g).map((c) => `${c.method} ${c.path}`).filter((x) => !/^POST \/(upload\/)?drive\/v3\/files$/.test(x)), [], '作る以外の書く要求（更新・削除・共有）を出さない');
@@ -128,7 +128,7 @@ test('作業コピー：Google Drive と Dropbox の原本を、成果物の fol
     assert.equal(t.state, 'succeeded', JSON.stringify(t.error));
     const c = w.g.items.get(t.result.copy.id);
     assert.equal(c.bytes.toString('utf8'), 'docx-bytes-original');
-    assert.equal(folderPath(w.g, c.parents[0]), '/E-NEXUS_AI成果物/Duet/BIZ-B/作業コピー');
+    assert.equal(folderPath(w.g, c.parents[0]), '/BIZ-B_AI成果物/作業コピー');
     assert.equal(t.result.source.path, '/会社/現場/見積書.docx');
     const d = await w.human('gdrive.work.copy', { from: 'dropbox', path: '/Biz/現場/台帳.txt' });
     assert.equal(d.state, 'succeeded', JSON.stringify(d.error));
@@ -175,7 +175,7 @@ test('同じ task をもう一度動かしても二重に作らない（task_id 
     const n = [...w.g.items.values()].filter((x) => x.app).length;
     const { saveArtifact } = await import('../scripts/lib/task-hub/gdrive-artifact-handlers.mjs');
     const writer = createGdriveWriter({ credentials: w.g.writeCredentials, api: w.g.base, oauth: w.g.base });
-    const again = await saveArtifact({ writer, task: { ...t, params: t.params }, business: 'biz-b', rootName: 'E-NEXUS_AI成果物', now: w.env.clock.t, body: '本文' });
+    const again = await saveArtifact({ writer, task: { ...t, params: t.params }, business: 'biz-b', now: w.env.clock.t, body: '本文' });
     assert.equal(again.artifact.id, t.result.artifact.id);
     assert.equal([...w.g.items.values()].filter((x) => x.app).length, n);
   } finally { await w.close(); }
@@ -233,7 +233,18 @@ test('Mac 側の守り：この道具が作った物でも、成果物の folder
     const loose = await writer.upload({ name: '外_v1.md', parentId: 'root', bytes: Buffer.from('x'), mediaType: 'text/markdown', appProperties: { enexus_kind: 'artifact', enexus_series: 't-x', enexus_version: '1', enexus_format: 'md' } });
     // 他の business（BIZ-A）の成果物の folder を、同じ形で作る
     const { artifactFolder } = await import('../scripts/lib/task-hub/gdrive-artifact-handlers.mjs');
-    const other = await artifactFolder(writer, { business: 'biz-a', kind: 'month', now: w.env.clock.t, rootName: 'E-NEXUS_AI成果物', offsetMin: 540 });
+    const other = await artifactFolder(writer, { business: 'biz-a', kind: 'month', now: w.env.clock.t, offsetMin: 540 });
+    // ブランドごとに別の root（2026-12-12 Human 決定）：BIZ-A は BIZ-A_AI成果物・BIZ-B の root を使い回さない
+    assert.equal(other.path, `BIZ-A_AI成果物/${new Date(w.env.clock.t + 540 * 60_000).toISOString().slice(0, 7)}`);
+    const roots = [...w.g.items.values()].filter((x) => x.app && String(x.appProperties?.enexus_area ?? '').startsWith('root'));
+    assert.deepEqual(roots.map((x) => [x.name, x.appProperties.enexus_area]).sort(), [['BIZ-A_AI成果物', 'root:biz-a']]);
+    const mine = await w.duet('gdrive.artifact.save', { title: '自分', format: 'md', body: 'm' });
+    assert.equal(mine.state, 'succeeded', JSON.stringify(mine.error));
+    assert.match(mine.result.folder ?? mine.result.artifact?.folder ?? JSON.stringify(mine.result), /BIZ-B_AI成果物/);
+    // 古い形の root（印が root だけ）の下の物も扱わない
+    const old = await writer.createFolder('E-NEXUS_AI成果物', 'root', { appProperties: { enexus_area: 'root' } });
+    const oldFile = await writer.upload({ name: '古_v1.md', parentId: old.id, bytes: Buffer.from('o'), mediaType: 'text/markdown', appProperties: { enexus_kind: 'artifact', enexus_series: 't-o', enexus_version: '1', enexus_format: 'md' } });
+    assert.deepEqual(code(await w.duet('gdrive.artifact.link', { artifact_id: oldFile.id })), ['failed', 'gdrive_artifact_not_found']);
     const foreign = await writer.upload({ name: '他_v1.md', parentId: other.id, bytes: Buffer.from('y'), mediaType: 'text/markdown', appProperties: { enexus_kind: 'artifact', enexus_series: 't-y', enexus_version: '1', enexus_format: 'md' } });
     for (const id of [loose.id, foreign.id]) {
       assert.deepEqual(code(await w.duet('gdrive.artifact.revise', { artifact_id: id, body: 'z' })), ['failed', 'gdrive_artifact_not_found'], id);
@@ -249,7 +260,7 @@ test('Fable 監査の守り：共有された成果物の folder には作らな
     assert.equal(t.state, 'succeeded', JSON.stringify(t.error));
     assert.equal(t.result.artifact.shared, false);
     // Human が成果物の root を共有した → 以後の保存・改訂は断る（中に作る物が共有を継承するため）
-    const root = [...w.g.items.values()].find((x) => x.app && x.appProperties?.enexus_area === 'root');
+    const root = [...w.g.items.values()].find((x) => x.app && x.appProperties?.enexus_area === 'root:biz-b');
     w.g.share(root.id);
     assert.deepEqual(code(await w.duet('gdrive.artifact.save', { title: '二つ目', format: 'md', body: 'y' })), ['failed', 'gdrive_artifact_area_shared']);
     assert.deepEqual(code(await w.duet('gdrive.artifact.revise', { artifact_id: t.result.artifact.id, body: 'z' })), ['failed', 'gdrive_artifact_area_shared']);
@@ -281,7 +292,7 @@ test('L1 実装後の確認：下書きの先頭の管理情報は成果物に�
     const n = w.ledger().length;
     const { saveArtifact } = await import('../scripts/lib/task-hub/gdrive-artifact-handlers.mjs');
     const writer = createGdriveWriter({ credentials: w.g.writeCredentials, api: w.g.base, oauth: w.g.base });
-    await saveArtifact({ writer, task: t, business: 'biz-b', rootName: 'E-NEXUS_AI成果物', now: w.env.clock.t, body: 'x', store: w.env.store });
+    await saveArtifact({ writer, task: t, business: 'biz-b', now: w.env.clock.t, body: 'x', store: w.env.store });
     assert.equal(w.ledger().length, n);
   } finally { await w.close(); }
 });

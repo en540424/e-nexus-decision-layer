@@ -39,10 +39,11 @@ Duet から「この資料を修正して PDF にして」と頼むと、次の�
    - → 保存の資格情報では、Human が置いた原本を読むことも変えることもできない（Google 側の守り）。
    - token の scope が求めた 1 つだけでなければ、その token は使わない。
 2. **作る場所は Mac 側で限る。** 作るのは成果物の folder の中だけ。
-   - `<root>/Duet/<BUSINESS>/<年-月>`
-   - `<root>/Duet/<BUSINESS>/作業コピー`
-   - `<root>` は既定で `E-NEXUS_AI成果物`（config の `gdrive.artifact_root`）。My Drive の直下に、この道具が作る。
-   - 改訂とリンクで扱うのは、この folder の中・その business の folder の中にある、この道具が作った物だけ。それ以外は `gdrive_artifact_not_found`。
+   - `<BUSINESS>_AI成果物/<年-月>`（例：`E-STEP_AI成果物/2026-12`）
+   - `<BUSINESS>_AI成果物/作業コピー`
+   - ブランドごとに別の folder（E-STEP と E-NEXUS は別ブランド・2026-12-12 Human 決定）。My Drive の直下に、この道具が作る。E-NEXUS の folder は、e-nexus で `artifacts` を有効にして最初に保存した時にできる。
+   - root の folder の印は business ごと（appProperties の `enexus_area`＝`root:<business>`）。別のブランドの root を使い回さない。
+   - 改訂とリンクで扱うのは、その business の folder の中にある、この道具が作った物だけ。それ以外は `gdrive_artifact_not_found`。
 3. **道を作らない。** 保存の client にあるのは「作る（folder・file）」「見る」「書き出す」だけ。更新・削除・ゴミ箱・移動・共有・権限の関数は無い。公開リンクも共有も作らない。
    - 返すリンクは Drive の `webViewLink`。この道具は共有の設定を変えない。
    - **ただし Google 側は、drive.file の app が作った物への削除・更新・共有を止めない**（Fable 監査）。止めているのは Mac 側の code だけ。
