@@ -34,6 +34,9 @@ export const QUICK_MAX_TIMEOUT_MS = 60_000;
 export const QUICK_INTENTS = new Set([
   'status.query', 'task.status', 'vault.search', 'vault.read', 'vault.recent',
   'dropbox.search', 'dropbox.list', 'dropbox.read', 'dropbox.pdf.search', 'file.search', 'file.read',
+  // 2026-12-12 Human 指示：Google Drive の読み取り（read は dropbox.read と同じ取り出し＝10 MiB・OCR 5 page まで・timeout 45 秒）と成果物のリンク。
+  // 書く物（gdrive.work.copy・artifact.save・artifact.revise）は 5 分の回のまま（draft.write と同じ）
+  'gdrive.list', 'gdrive.search', 'gdrive.read', 'gdrive.artifact.link',
 ]);
 export function quickEligible(task, handler) {
   if (!task || task.state !== 'queued' || !handler) return false;

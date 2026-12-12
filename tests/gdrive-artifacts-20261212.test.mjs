@@ -204,13 +204,15 @@ test('書く client：作る関数だけ（更新・削除・共有・権限の�
   assert.equal(GDRIVE_WRITE_SCOPE, 'https://www.googleapis.com/auth/drive.file');
 });
 
-test('intents：成果物は ai_check（危険の印なし＝Gateway の自動の候補）・リンクは auto・削除系は forbidden・共有は human_required・quick の回に入れない', () => {
+test('intents：成果物は ai_check（危険の印なし＝Gateway の自動の候補）・リンクは auto・削除系は forbidden・共有は human_required・書く 3 つは quick の回に入れない（リンクは quick）', () => {
   const I = (() => { const j = JSON.parse(readFileSync(new URL('../policies/task-hub/intents.json', import.meta.url), 'utf8')); return j.intents ?? j; })();
   for (const k of ['gdrive.work.copy', 'gdrive.artifact.save', 'gdrive.artifact.revise']) { assert.equal(I[k].class, 'ai_check', k); assert.ok(Object.values(I[k].flags).every((v) => v === false || typeof v === 'string'), k); }
   assert.equal(I['gdrive.artifact.link'].class, 'auto');
   for (const k of ['gdrive.delete', 'gdrive.trash', 'gdrive.move', 'gdrive.update']) assert.equal(I[k].class, 'forbidden', k);
   for (const k of ['gdrive.share', 'gdrive.permission.set', 'gdrive.publish']) assert.equal(I[k].class, 'human_required', k);
-  for (const k of WRITES) assert.equal(QUICK_INTENTS.has(k), false, k);
+  // 2026-12-12 Human 指示：書く 3 つは 5 分の回のまま（draft.write と同じ）・リンクは読むだけなので quick
+  for (const k of ['gdrive.work.copy', 'gdrive.artifact.save', 'gdrive.artifact.revise', 'draft.write']) assert.equal(QUICK_INTENTS.has(k), false, k);
+  assert.equal(QUICK_INTENTS.has('gdrive.artifact.link'), true);
 });
 
 test('認証の道具：書く役は drive.file だけを求め、それ以外の許可は保存しない', () => {
@@ -421,5 +423,51 @@ test('path での指定の守り：原本・除外・他のブランド・同じ
     assert.deepEqual(code(await w.grok('gdrive.artifact.link', { path: `/BIZ-B_AI成果物/${month(w)}/x.md` })), NA);
     assert.equal(w.g.state.calls.length, calls);
     assert.deepEqual(w.originals(), before);
+  } finally { await w.close(); }
+});
+
+// ---- 2026-12-12 Human 指示：Drive の読み取り 4 つを quick の回へ・dropbox.list と search にも usage ----
+test('quick の回：Drive の list・search・read・link は quick で走り、save・revise・work.copy は 5 分の回まで queued のまま', async () => {
+  const { quickEligible } = await import('../scripts/lib/task-hub/runner.mjs');
+  const w = await world();
+  try {
+    const put = async (intent, params) => {
+      dropInbox(w.env.inbox, `q-${Math.random().toString(36).slice(2)}.json`, seal(envelope({ intent, params, business: 'biz-b' }), { channel: 'chan-front', source: 'duet-sim' }));
+      const [r] = await ingestInbox(w.env.inbox, { keyFor, now: w.env.clock.t, store: w.env.store, policy: w.env.policy });
+      return r.task_id;
+    };
+    const reads = [await put('gdrive.list', {}), await put('gdrive.search', { query: '見積' }), await put('gdrive.read', { path: '/会社/現場/打合せメモ.txt' })];
+    const writes = [await put('gdrive.artifact.save', { title: 'q', format: 'md', body: 'q' }), await put('gdrive.work.copy', { path: '/会社/現場/打合せメモ.txt' })];
+    const config = { ...w.env.config, services: { gdrive: () => createGdrive({ credentials: w.g.credentials, api: w.g.base, oauth: w.g.base }), gdriveWriter: () => createGdriveWriter({ credentials: w.g.writeCredentials, api: w.g.base, oauth: w.g.base }) } };
+    // 走らせる前に、5 分の回が取った（running の）task は quick が選ばない
+    assert.equal(quickEligible({ ...w.env.store.readTask(reads[0]), state: 'running' }, { group: 'gdrive' }), false);
+    const q = await runOnce({ store: w.env.store, policy: { ...w.env.policy, config }, handlers: w.env.handlers, now: () => (w.env.clock.t += 1000), only: quickEligible });
+    assert.deepEqual(q.ran.map((x) => x.task_id).sort(), [...reads].sort());
+    for (const id of reads) assert.equal(w.env.store.readTask(id).state, 'succeeded', id);
+    for (const id of writes) assert.equal(w.env.store.readTask(id).state, 'queued', id);
+    assert.equal(nonReadCalls(w.g).length, 0, 'quick の回は Google に書かない');
+    // 成果物のリンクも quick
+    await w.run();
+    for (const id of writes) assert.equal(w.env.store.readTask(id).state, 'succeeded', id);
+    const saved = w.env.store.readTask(writes[0]).result.artifact;
+    const l = await put('gdrive.artifact.link', { artifact_id: saved.id });
+    const q2 = await runOnce({ store: w.env.store, policy: { ...w.env.policy, config }, handlers: w.env.handlers, now: () => (w.env.clock.t += 1000), only: quickEligible });
+    assert.deepEqual(q2.ran.map((x) => x.task_id), [l]);
+    assert.equal(w.env.store.readTask(l).state, 'succeeded');
+  } finally { await w.close(); }
+});
+
+test('usage：dropbox.list と dropbox.search にも呼び方の 1 行（params の例つき）。形の誤りでは hint で返る', async () => {
+  const { isHint } = await import('../scripts/lib/task-hub/envelope.mjs');
+  const w = await world();
+  try {
+    for (const i of ['dropbox.list', 'dropbox.search']) {
+      const u = w.env.policy.entry(i)?.usage;
+      assert.ok(isHint(u), `${i} に usage が無い`);
+      assert.match(u, /\{"[a-z_]+":/, i);
+      const r = await w.human(i, { bad: 1 });
+      assert.deepEqual(code(r), ['rejected', 'params_invalid'], i);
+      assert.equal(r.error.hint, u, i);
+    }
   } finally { await w.close(); }
 });

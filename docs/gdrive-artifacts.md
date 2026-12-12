@@ -21,7 +21,9 @@ Duet から「この資料を修正して PDF にして」と頼むと、次の�
 | `gdrive.delete`・`gdrive.trash`・`gdrive.move`・`gdrive.update` | forbidden | 削除・ゴミ箱・移動・上書き |
 
 - ai_check の 3 つは、危険の印（flags）がすべて false。そのため Gateway が自動の候補（candidate）にし、Human の承認待ちにならない。`draft.write` と同じ扱い。
-- どれも quick の回の対象には入れていない（5 分ごとの回で動く）。
+- quick の回（約 60 秒ごと・2026-12-12 Human 指示）：`gdrive.list`・`gdrive.search`・`gdrive.read`・`gdrive.artifact.link`（読むだけ）。書く 3 つ（`gdrive.work.copy`・`gdrive.artifact.save`・`gdrive.artifact.revise`）は 5 分ごとの回のまま（`draft.write` と同じ）。
+  - `gdrive.read` も quick に入れた：取り出しは quick に入っている `dropbox.read` と同じ（10 MiB まで・OCR は 5 page まで）で、timeout は 45 秒（quick の上限 60 秒の内）。quick の回の時間の予算（75 秒）に入らない 2 件目は始めず次の回へ。時間切れの再試行は 5 分の回だけ。
+  - 5 分の回との重なりは、回どうしの lock（`cycle.lock`）・run の lock・実行の直前の状態の読み直し（queued のままの task だけ）で防ぐ。intent に依らない仕組みで、Drive でも同じ。
 - 呼び方（2026-12-12・Claude Chat の MCP 経由の確認の後）：7 つすべてに台帳の `usage`（params の例つきの 1 行）がある。snapshot の capabilities に出て、params の形の誤りでは `result.hint` で返る。
 - 成果物の指定：`gdrive.artifact.link`・`gdrive.artifact.revise` は `artifact_id` か `path` のどちらか 1 つ（両方・どちらも無い時は `params_artifact_id_or_path`）。`gdrive.search` は id を返さないので、Duet は返った path をそのまま渡せる。
   - path は自分のブランドの `/<BRAND>_AI成果物/…` の下だけ。外は名前を引かずに `gdrive_artifact_not_found`。

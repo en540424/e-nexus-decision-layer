@@ -16,7 +16,7 @@ Dropbox の read_all（`docs/dropbox-business.md` §10）と同じ方式で、Go
 | `scripts/lib/gdrive/client.mjs` | Drive API v3 の GET と token の更新。token の scope が `drive.readonly` だけでなければ使わない（`gdrive_scope_too_broad`） |
 | `scripts/lib/gdrive/keychain.mjs` | Keychain から読む。service は `E-NEXUS/edl/gdrive-read-client-id`・`-client-secret`・`-refresh-token`、account は `e-nexus` |
 | `scripts/lib/gdrive/scope.mjs` | config の `gdrive.businesses.<b>` を読む。判定は Dropbox の `hiddenFor`・`visibleFor`・`queryHiddenFor` を使う |
-| `scripts/lib/task-hub/gdrive-handlers.mjs` | `gdrive.list`・`gdrive.search`・`gdrive.read` の3つ。どれも class は auto で、quick の回の対象には入れない |
+| `scripts/lib/task-hub/gdrive-handlers.mjs` | `gdrive.list`・`gdrive.search`・`gdrive.read` の3つ。どれも class は auto。2026-12-12 から quick の回の対象（`docs/gdrive-artifacts.md`） |
 
 path は My Drive の root からの名前の並びで、Drive の id ではない。扱わないもの：
 - 名前に「/」を含む項目
@@ -97,6 +97,6 @@ Google の公式の説明（2026-12-12 に読んだもの）：
 - 空白を詰めた path の解決
 - 検索（My Drive の外を返さない・式の escape）
 - 広い scope を拒むこと、GET 以外を出さないこと
-- intents の形と、quick の回に入れないこと
+- intents の形と、quick の回の対象であること（2026-12-12 から）
 - 認証の URL
 - 在る無しを、エラーの違いで当てさせないこと

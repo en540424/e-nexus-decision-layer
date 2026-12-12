@@ -171,7 +171,7 @@ test('config の検査：形の誤りは拒否・owner_sources の既定は huma
   assert.equal(loadDriveScopes(undefined).size, 0);
 });
 
-test('intents：読む 3 つは auto（危険の印なし）・削除・ゴミ箱・移動・上書きは forbidden（handler 無し）・gdrive は quick の回の対象に入れない', () => {
+test('intents：読む 3 つは auto（危険の印なし）・削除・ゴミ箱・移動・上書きは forbidden（handler 無し）・読む 3 つは quick の回の対象（2026-12-12 Human 指示）', () => {
   // 2026-12-12 の後の発注（成果物の受け渡し）で書く intent が増えた＝その分類は tests/gdrive-artifacts-20261212.test.mjs
   const intents = JSON.parse(readFileSync(new URL('../policies/task-hub/intents.json', import.meta.url), 'utf8'));
   const I = intents.intents ?? intents;
@@ -180,7 +180,8 @@ test('intents：読む 3 つは auto（危険の印なし）・削除・ゴミ�
     assert.ok(Object.values(I[k].flags).every((v) => v === false || typeof v === 'string'), k);
   }
   for (const k of ['gdrive.delete', 'gdrive.trash', 'gdrive.move', 'gdrive.update']) { assert.equal(I[k].class, 'forbidden', k); assert.equal(I[k].handler, null, k); }
-  for (const k of Object.keys(I).filter((x) => /^gdrive\./.test(x))) assert.equal(QUICK_INTENTS.has(k), false, k);
+  // 2026-12-12 Human 指示：読む 3 つ（と成果物のリンク）は quick の回に入れる。書く物は 5 分の回のまま（tests/gdrive-artifacts-20261212.test.mjs）
+  for (const k of READS) assert.equal(QUICK_INTENTS.has(k), true, k);
 });
 
 test('認証の道具：URL は drive.readonly だけ・offline・PKCE（S256）・127.0.0.1 へ戻る／広い scope の許可は保存しない', () => {

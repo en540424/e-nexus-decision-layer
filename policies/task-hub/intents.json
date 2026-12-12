@@ -93,13 +93,15 @@
       "class": "auto", "handler": "dropbox.search", "timeout_ms": 30000, "max_params_bytes": 14000,
       "flags": { "work_center": "operations", "execution_mode": "interactive", "environment": "dev", "touches_secrets": false, "paid_api": false, "external_send": false, "production_change": false, "irreversible": false },
       "params_schema": { "type": "object", "required": ["query"], "additionalProperties": false, "properties": { "query": { "type": "string", "minLength": 1, "maxLength": 200 }, "path": { "type": "string", "minLength": 2, "maxLength": 1024, "pattern": "^/" } } },
-      "note": "2026-11-13：その business の許可フォルダ（config の dropbox・Human が承認）の中だけを、読み取り専用の資格情報で検索。名前・path・大きさ・更新時刻だけ返す"
+      "note": "2026-11-13：その business の許可フォルダ（config の dropbox・Human が承認）の中だけを、読み取り専用の資格情報で検索。名前・path・大きさ・更新時刻だけ返す",
+      "usage": "params: {\"query\":\"<1-200 chars, part of a file or folder name>\",\"path\":\"<optional folder to search in>\"}. Returns matches with path, size and date; pass the path to dropbox.read or gdrive.work.copy (\"from\":\"dropbox\"). No other keys."
     },
     "dropbox.list": {
       "class": "auto", "handler": "dropbox.list", "timeout_ms": 30000, "max_params_bytes": 14000,
       "flags": { "work_center": "operations", "execution_mode": "interactive", "environment": "dev", "touches_secrets": false, "paid_api": false, "external_send": false, "production_change": false, "irreversible": false },
       "params_schema": { "type": "object", "required": ["path"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1, "maxLength": 1024, "pattern": "^/" } } },
-      "note": "許可フォルダの中の 1 つのフォルダの一覧（読み取り専用）。2026-12-12：read_all の business の本人の依頼元（owner_sources）は Dropbox 全体（path「/」＝一番上も）。除外は名前も出さない"
+      "note": "許可フォルダの中の 1 つのフォルダの一覧（読み取り専用）。2026-12-12：read_all の business の本人の依頼元（owner_sources）は Dropbox 全体（path「/」＝一番上も）。除外は名前も出さない",
+      "usage": "params: {\"path\":\"/<folder path from dropbox.list or dropbox.search>\"} (\"/\" = top of Dropbox). Returns names, paths, sizes and dates; excluded items never appear. No other keys."
     },
     "schedule.read": {
       "class": "auto", "handler": "schedule.read", "timeout_ms": 45000, "max_params_bytes": 14000,
