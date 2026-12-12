@@ -67,9 +67,9 @@ export async function preflight({ dropbox, reader, writer = null, deep = false, 
   try { scopes = loadScopes(dropbox); } catch (e) { return { code: 'config_invalid', config_code: String(e?.code ?? 'error').slice(0, 60), problems: 1, warnings: 0, items: [] }; }
   const items = [];
   for (const scope of scopes.values()) {
-    for (const key of ['read_roots', 'estimate_roots', 'deny_roots', 'schedule_files']) {
+    for (const key of ['read_roots', 'estimate_roots', 'deny_roots', 'sensitive_roots', 'schedule_files']) {
       const wantFile = key === 'schedule_files';
-      for (const [i, p] of scope[key].entries()) {
+      for (const [i, p] of (scope[key] ?? []).entries()) {
         const it = { business: scope.business, key, n: i + 1, path: p, status: 'ok' };
         items.push(it);
         let m;

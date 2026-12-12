@@ -86,7 +86,58 @@ export function nameDenied(p, extra = []) {
     return DENY_NAME_FOLDED.some((t) => x.includes(t)) || ex.some((t) => t !== '' && x.includes(t));
   });
 }
-const denied = (scope, p) => (scope.deny_roots ?? []).some((r) => underWide(p, r)) || nameDenied(p, scope.deny_names ?? []);
+/**
+ * read_all（2026-12-12・Human 決定 2026-12-09／2026-12-12）の名前の規則。read_all の business だけに使う（read_all の無い business は上の DENY_NAME_TERMS のまま＝挙動を変えない）。
+ *   forbidden（誰にも返さない・config で外せない）：秘密・認証・鍵。SECRET_NAME_TERMS（部分一致・squash した形）・SECRET_WORDS（単語として・空白を残した形）・鍵の拡張子・.env の形
+ *   sensitive（読める・owner_sources の依頼元にだけ返す）：個人・人事・労務・お金（SENSITIVE_NAME_TERMS・拡張子 .key）
+ * 本人確認書類・印影などを forbidden にするかは config の deny_names（Human が決める）。
+ */
+export const SECRET_NAME_TERMS = Object.freeze([
+  'password', 'passwd', 'パスワード', 'secret', 'シークレット', 'credential', '認証情報', '秘密鍵',
+  'apikey', 'api_key', 'api-key', 'access_token', 'refresh_token', 'accesstoken', 'authtoken', 'private_key', 'privatekey', 'id_rsa', 'id_ed25519', 'id_ecdsa', '暗証', 'トークン',
+  'ログイン情報', 'アカウント情報', 'リカバリーコード', 'idpw', 'kubeconfig', 'authorized_keys', 'service-account', 'service_account',
+]);
+/** 単語として当てる語（前後が英字でない）：「API token.txt」「my-private-notes」に当て、「tokenize」「privateer」には当てない。squash すると「apitoken」になって見逃すので、空白を残した形で比べる */
+const SECRET_WORDS = /(?:^|[^a-z])(?:tokens?|private)(?:[^a-z]|$)/;
+const SECRET_EXTS = Object.freeze(['.pem', '.p12', '.pfx', '.kdbx', '.ppk', '.jks', '.keystore', '.p8', '.gpg', '.ovpn', '.1pux', '.opvault', '.keychain-db', '.netrc', '.npmrc', '.pgpass']);
+/** 拡張子は末尾か、後ろに別の拡張子が続く形（「key.pem.bak」「vault.kdbx.old」も断る＝前の DENY_NAME_TERMS の部分一致より狭くしない） */
+const hasExt = (low, exts) => exts.some((e) => low.endsWith(e) || low.includes(`${e}.`));
+/** .env の形：「.env」「.envrc」「.env.local」「prod.env」「app.env.production」。「environment.md」には当てない */
+const envLike = (low) => low.startsWith('.env') || low.endsWith('.env') || low.includes('.env.');
+export const SENSITIVE_NAME_TERMS = Object.freeze([
+  ...DENY_NAME_TERMS.filter((t) => !SECRET_NAME_TERMS.includes(t) && !['.pem', '.p12', '.pfx', '.kdbx', '.env'].includes(t)),
+  '労務', '雇用', '技能実習', '実習生', '36協定', '労使協定', '出勤簿', '有給', '技能者情報', '在留資格',
+]);
+const SENSITIVE_EXTS = Object.freeze(['.key']);
+const SECRET_FOLDED = SECRET_NAME_TERMS.map(squash);
+const SENSITIVE_FOLDED = SENSITIVE_NAME_TERMS.map(squash);
+const exemptOf = (seg) => { let x = squash(seg); for (const e of NAME_EXEMPT) x = x.split(e).join(''); return x; };
+const segmentsOf = (p) => String(p).split('/').filter((seg) => seg !== '');
+/** path のどれかの部分が秘密・鍵の名前か（read_all の forbidden の下限） */
+export function secretNamed(p) {
+  return segmentsOf(p).some((seg) => {
+    const low = seg.normalize('NFKC').toLowerCase();
+    const x = exemptOf(seg);
+    return SECRET_FOLDED.some((t) => x.includes(t)) || SECRET_WORDS.test(low) || hasExt(low, SECRET_EXTS) || envLike(low);
+  });
+}
+/** path のどれかの部分が機微の名前か（extra：config の sensitive_names を squash した物） */
+export function sensitiveNamed(p, extra = []) {
+  return segmentsOf(p).some((seg) => {
+    const low = seg.normalize('NFKC').toLowerCase();
+    const x = exemptOf(seg);
+    return SENSITIVE_FOLDED.some((t) => x.includes(t)) || extra.some((t) => t !== '' && x.includes(t)) || hasExt(low, SENSITIVE_EXTS);
+  });
+}
+/** 断る側の場所の比べ方（read_all）：今の比べ方に「空白を詰めた形」での前方一致を足す（解決する側〈空白を詰めて名前を探す〉より必ず広くする） */
+const underSquash = (path, root) => { const a = squash(path); const b = squash(root); return a === b || a.startsWith(`${b}/`); };
+const underDeny = (scope, path, root) => underWide(path, root) || (scope.read_all === true && underSquash(path, root));
+/** config の deny_names に当たるか（read_all は squash の部分一致だけ＝下限の DENY_NAME_TERMS は使わない） */
+const configNameDenied = (scope, p) => segmentsOf(p).some((seg) => { const x = exemptOf(seg); return (scope.deny_names ?? []).some((t) => t !== '' && x.includes(t)); });
+/** 除外（forbidden）：read_all は 秘密の名前・deny_roots・deny_names。read_all でなければ今までどおり（deny_roots・DENY_NAME_TERMS・deny_names） */
+const denied = (scope, p) => (scope.read_all === true
+  ? secretNamed(p) || (scope.deny_roots ?? []).some((r) => underDeny(scope, p, r)) || configNameDenied(scope, p)
+  : (scope.deny_roots ?? []).some((r) => underWide(p, r)) || nameDenied(p, scope.deny_names ?? []));
 /**
  * 承認なしの一覧・検索に出してよい path か（正規化できる・read_roots の中・見積と読ませない場所の外）。Dropbox が返した一覧・検索の結果も 1 件ずつこれで絞る
  * （広いフォルダを検索した時に、その下の見積〈L2〉・読ませない場所の file の名前を返さない）
@@ -94,6 +145,46 @@ const denied = (scope, p) => (scope.deny_roots ?? []).some((r) => underWide(p, r
 export function browsable(scope, path) {
   const p = normPath(path);
   return Boolean(p) && scope.read_roots.some((r) => under(p, r)) && !scope.estimate_roots.some((r) => underWide(p, r)) && !denied(scope, p);
+}
+
+/** owner_sources を省略した時の既定＝今までの「内」（human-cli だけ） */
+export const DEFAULT_OWNER_SOURCES = Object.freeze(['human-cli']);
+/** 機微を返してよい依頼元か（2026-12-12）。owner_sources は read_all の business だけで効く（read_all の無い business は今までどおり human-cli だけ） */
+export const isOwner = (scope, source) => (scope.read_all === true ? scope.owner_sources ?? DEFAULT_OWNER_SOURCES : DEFAULT_OWNER_SOURCES).includes(source);
+/** その依頼元に Dropbox 全体（read_all）が効くか：read_all の business の owner だけ（owner でない依頼元は read_roots の中だけ・L1 の条件） */
+export const readsAll = (scope, source) => scope.read_all === true && isOwner(scope, source);
+/** 機微の場所・名前か（sensitive_roots・sensitive_names・read_all の時は SENSITIVE_NAME_TERMS も） */
+function sensitive(scope, p) {
+  if ((scope.sensitive_roots ?? []).some((r) => underDeny(scope, p, r))) return true;
+  if (scope.read_all === true) return sensitiveNamed(p, scope.sensitive_names ?? []);
+  // read_all でない business：下限の語は DENY_NAME_TERMS で既に断っている＝config の sensitive_names だけを見る
+  return segmentsOf(p).some((seg) => { const x = exemptOf(seg); return (scope.sensitive_names ?? []).some((t) => t !== '' && x.includes(t)); });
+}
+/**
+ * その依頼元に、この path（とその下）を隠すか：除外（forbidden）か、owner でない依頼元への機微。範囲（read_roots）と external は見ない＝
+ * Dropbox に聞く前に、依頼の path と解決の途中の各段に使う（隠す場所の中に list・metadata を呼ばない＝在るか無いかを教えない）
+ */
+export function hiddenFor(scope, source, path) {
+  const p = normPath(path);
+  if (!p) return true;
+  return denied(scope, p) || (!isOwner(scope, source) && sensitive(scope, p));
+}
+/**
+ * その依頼元に、この path の名前・中身を返してよいか（一覧・検索・読み取りの 1 件ずつ）。
+ *   1. 隠す場所でない（hiddenFor）　2. 範囲：readsAll なら全体（見積〈L2〉の場所は除く）・そうでなければ read_roots の中（browsable）　3. owner でなければ external
+ */
+export function visibleFor(scope, source, path) {
+  const p = normPath(path);
+  if (!p || hiddenFor(scope, source, p)) return false;
+  const inRange = readsAll(scope, source) ? !scope.estimate_roots.some((r) => underWide(p, r)) : browsable(scope, p);
+  return inRange && (isOwner(scope, source) || externalVisible(scope, p));
+}
+/** 検索語が隠す名前を探していないか（結果を絞っても、件数・続きの印で在ることが分かるので受けない） */
+export function queryHiddenFor(scope, source, query) {
+  if (scope.read_all !== true) return nameDenied(query, scope.deny_names ?? []);
+  const q = `/${String(query).replace(/\//g, ' ')}`;
+  if (secretNamed(q) || configNameDenied(scope, q)) return true;
+  return !isOwner(scope, source) && sensitiveNamed(q, scope.sensitive_names ?? []);
 }
 
 /**
@@ -110,12 +201,28 @@ export function matchRoot(scope, path, kind = 'any') {
   const literal = roots.filter((r) => under(p, r)).sort((x, y) => y.length - x.length)[0];
   if (literal) return { root: literal, rest: p.split('/').slice(literal.split('/').length) };
   const f = foldPath(p);
-  const cands = roots.filter((r) => { const fr = foldPath(r); return f === fr || f.startsWith(`${fr}/`); }).sort((x, y) => foldPath(y).length - foldPath(x).length);
+  let cands = roots.filter((r) => { const fr = foldPath(r); return f === fr || f.startsWith(`${fr}/`); }).sort((x, y) => foldPath(y).length - foldPath(x).length);
+  // read_all の business だけ（2026-12-12）：畳んでも無ければ、空白を詰めた形で探す（「/業務/元請」で「/業務/元　請」）。部分の数は空白で変わらない
+  if (!cands.length && scope.read_all === true) {
+    const sq = squash(p);
+    cands = roots.filter((r) => { const sr = squash(r); return sq === sr || sq.startsWith(`${sr}/`); }).sort((x, y) => squash(y).length - squash(x).length);
+    if (!cands.length) return null;
+    if (cands.slice(1).some((c) => c.toLowerCase() !== cands[0].toLowerCase() && !under(cands[0], c))) return { ambiguous: true };
+    return { root: cands[0], rest: sq === squash(cands[0]) ? [] : p.normalize('NFKC').split('/').slice(cands[0].split('/').length) };
+  }
   if (!cands.length) return null;
   const best = cands[0];
   if (cands.slice(1).some((c) => c.toLowerCase() !== best.toLowerCase() && !under(best, c))) return { ambiguous: true };
   // 残りは畳んだ形の部分の数で数える（全角の斜線「／」を含む名前は、畳むと部分が増える）
   return { root: best, rest: f === foldPath(best) ? [] : p.normalize('NFKC').split('/').slice(foldPath(best).split('/').length) };
+}
+
+/** 名前の部品の一覧（deny_names と同じ検査）を squash した形にする。空・長すぎる・制御文字・多すぎる・1 字・斜線は誤り（閉じる側） */
+function foldedNames(raw) {
+  if (!Array.isArray(raw) || raw.length > 50 || raw.some((x) => typeof x !== 'string' || x.trim() === '' || x.length > 40 || BAD_CHARS.test(x) || INVISIBLE.test(x) || x.includes('/'))) throw new ScopeError('dropbox_config_invalid');
+  const folded = raw.map((x) => squash(x));
+  if (folded.some((x) => [...x].length < 2 || x.includes('/'))) throw new ScopeError('dropbox_config_invalid');
+  return Object.freeze(folded);
 }
 
 /** config の dropbox の節を検査して Map(business → scope) にする。形の誤りは投げる（config を読めない＝Dropbox は閉じたまま） */
@@ -140,10 +247,21 @@ export function loadScopes(cfg) {
     // 空白・見えない文字だけの語・1 字の語（「.」など）は、ほぼ全部の名前に当たる。畳んで「/」になる語（全角の斜線）は名前の 1 部分に当たらない＝効かない規則なので誤り
     if (deny_names.some((x) => [...x].length < 2 || x.includes('/'))) throw new ScopeError('dropbox_config_invalid');
     const scope = { business: b, read_roots: list('read_roots'), schedule_files: list('schedule_files'), estimate_roots: list('estimate_roots'), deny_roots: list('deny_roots'), deny_names, output_root: out_ };
+    // read_all（2026-12-12）：本人の依頼元（owner_sources）は Dropbox 全体。機微（sensitive_roots・sensitive_names）は owner にだけ返す。どれも任意で、無ければ今までどおり
+    if (s.read_all !== undefined && typeof s.read_all !== 'boolean') throw new ScopeError('dropbox_config_invalid');
+    if (s.read_all === true) scope.read_all = true;
+    if (s.sensitive_roots !== undefined) scope.sensitive_roots = list('sensitive_roots');
+    if (s.sensitive_names !== undefined) scope.sensitive_names = foldedNames(s.sensitive_names);
+    if (s.owner_sources !== undefined) {
+      const o = s.owner_sources;
+      if (!Array.isArray(o) || o.length === 0 || o.length > 10 || o.some((x) => typeof x !== 'string' || !BUSINESS_RE.test(x)) || new Set(o).size !== o.length) throw new ScopeError('dropbox_config_invalid');
+      scope.owner_sources = Object.freeze([...o]);
+    } else if (scope.read_all === true) scope.owner_sources = DEFAULT_OWNER_SOURCES;
     // 読ませない場所の中に工程表・見積の原本を置く設定は矛盾（どちらを意図したか決められない）＝読み込まない
-    if ([...scope.schedule_files, ...scope.estimate_roots].some((p) => scope.deny_roots.some((d) => underWide(p, d)))) throw new ScopeError('dropbox_config_invalid');
-    // 許可フォルダ・工程表・見積の原本の名前そのものが拒む語を含む設定も矛盾（下は全部が読めなくなる）。何が原因かを config の誤りと分けて示す
-    if ([...scope.read_roots, ...scope.schedule_files, ...scope.estimate_roots].some((p) => nameDenied(p, deny_names))) throw new ScopeError('dropbox_config_denied_name');
+    if ([...scope.schedule_files, ...scope.estimate_roots].some((p) => scope.deny_roots.some((d) => underDeny(scope, p, d)))) throw new ScopeError('dropbox_config_invalid');
+    // 許可フォルダ・工程表・見積の原本の名前そのものが拒む語を含む設定も矛盾（下は全部が読めなくなる）。何が原因かを config の誤りと分けて示す。
+    // read_all は除外の規則（秘密の名前・deny_names）だけで見る（機微の語を含む許可フォルダ・工程表は誤りにしない）
+    if ([...scope.read_roots, ...scope.schedule_files, ...scope.estimate_roots].some((p) => (scope.read_all === true ? secretNamed(p) || configNameDenied(scope, p) : nameDenied(p, deny_names)))) throw new ScopeError('dropbox_config_denied_name');
     if (s.pdf_roots !== undefined) {
       scope.pdf_roots = list('pdf_roots');
       if (scope.pdf_roots.some((p) => denied(scope, p))) throw new ScopeError('dropbox_config_invalid');

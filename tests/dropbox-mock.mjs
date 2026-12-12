@@ -8,7 +8,7 @@ import { headerJson } from '../scripts/lib/dropbox/client.mjs';
 
 export async function startDropboxMock({ role = 'read', appKey = 'appkey000test', refreshToken = 'refresh-token-test-0001' } = {}) {
   const files = new Map(); // lower path → { path, bytes, rev, server_modified }
-  const state = { calls: [], corruptNext: false, failNext: null, beforeUpload: null };
+  const state = { calls: [], bodies: [], corruptNext: false, failNext: null, beforeUpload: null, loose: false }; // bodies：呼び出しの引数（path を確かめる・2026-12-12）。loose：空白を無視して folder も返す検索（実の Dropbox に近い・opt-in）
   let revN = 0;
   const meta = (f) => ({ '.tag': 'file', name: f.path.split('/').pop(), path_display: f.path, path_lower: f.path.toLowerCase(), id: `id:${f.path.length}`, size: f.bytes.length, rev: f.rev, server_modified: f.server_modified, content_hash: contentHash(f.bytes) });
   const put = (p, bytes) => { revN += 1; const f = { path: p, bytes: Buffer.from(bytes), rev: `0${String(revN).padStart(8, '0')}abc`, server_modified: new Date(Date.UTC(2026, 10, 13, 0, 0, revN)).toISOString().replace('.000', '') }; files.set(p.toLowerCase(), f); return f; };
@@ -48,6 +48,7 @@ export async function startDropboxMock({ role = 'read', appKey = 'appkey000test'
         let arg;
         try { arg = JSON.parse(req.headers['dropbox-api-arg']); } catch { return err(400, 'bad_arg/'); }
         if (/[^\x20-\x7e]/.test(req.headers['dropbox-api-arg'])) return err(400, 'header_not_ascii/');
+        state.bodies.push({ url: req.url, path: arg.path });
         if (req.url === '/2/files/download') {
           const f = files.get(String(arg.path).toLowerCase());
           if (!f) return err(409, 'path/not_found/..');
@@ -67,6 +68,7 @@ export async function startDropboxMock({ role = 'read', appKey = 'appkey000test'
       }
       let j;
       try { j = JSON.parse(body.toString() || '{}'); } catch { return err(400, 'bad_json/'); }
+      state.bodies.push({ url: req.url, path: j.path ?? j.options?.path });
       if (req.url === '/2/files/list_folder') return send(200, { entries: children(j.path), has_more: false, cursor: 'c1' });
       if (req.url === '/2/files/list_folder/continue') return send(200, { entries: [], has_more: false });
       if (req.url === '/2/files/get_metadata') {
@@ -81,6 +83,24 @@ export async function startDropboxMock({ role = 'read', appKey = 'appkey000test'
       if (req.url === '/2/files/search_v2') {
         const root = String(j.options?.path ?? '').toLowerCase();
         const q = String(j.query).toLowerCase();
+        if (state.loose) {
+          // 実の Dropbox に近い検索（opt-in）：名前の空白を無視して、file と folder（path の途中の名前）の両方を返す
+          const sq = (x) => x.normalize('NFKC').toLowerCase().replace(/\s/gu, '');
+          const qq = sq(q);
+          const out = new Map();
+          for (const f of files.values()) {
+            if (!f.path.toLowerCase().startsWith(`${root}/`)) continue;
+            const parts = f.path.split('/');
+            if (sq(parts[parts.length - 1]).includes(qq)) out.set(f.path.toLowerCase(), meta(f));
+            for (let k = 2; k < parts.length; k += 1) {
+              const fp = parts.slice(0, k).join('/');
+              if (fp.toLowerCase().startsWith(`${root}/`) && sq(parts[k - 1]).includes(qq)) out.set(fp.toLowerCase(), { '.tag': 'folder', name: parts[k - 1], path_display: fp, path_lower: fp.toLowerCase(), id: `id:dir-${role}-${fp.length}` });
+            }
+          }
+          const all = [...out.values()];
+          const max = j.options?.max_results ?? 100;
+          return send(200, { matches: all.slice(0, max).map((m) => ({ metadata: { '.tag': 'metadata', metadata: m } })), has_more: all.length > max });
+        }
         const hits = [...files.values()].filter((f) => f.path.toLowerCase().startsWith(`${root}/`) && f.path.split('/').pop().toLowerCase().includes(q)).slice(0, j.options?.max_results ?? 100);
         return send(200, { matches: hits.map((f) => ({ metadata: { '.tag': 'metadata', metadata: meta(f) } })), has_more: false });
       }

@@ -271,3 +271,28 @@ Grok・Mac の端末から話した・書いた現場の内容は、`note.record
 - 中は作業員の資格証・安全書類・提出書類が多く、約 1/3 は名前の共通の下限に当たる。**資格証は下限の語に無い**＝名前で絞れない個人の書類が中心
 - **2026-11-24 に Human 承認・適用**：今の側を e-step の read_roots と pdf_roots に足し、`external.deny_roots` で同じフォルダを外へ返さない＝Mac の端末（human-cli）だけが一覧・検索・PDF の写しの取り出し（毎回 Mac で承認）をできる。前の写しは足していない。Mac の検収：一覧 succeeded・外の依頼元は在る場所も無い場所も `dropbox_path_not_allowed`（本番の config と実の Dropbox で handler を直に呼んで確かめた）
 - 画像だけの PDF の文字の検索（OCR）は、この Mac の今の道具に無い。新しい有料の OCR は入れない（必要なら別の判断）
+
+## 10. 全体を読めて、除外だけ止める（read_all・2026-12-12・Human 決定 2026-12-09／2026-12-12）
+
+config の `dropbox.businesses.<b>` に `read_all: true` を書いた business だけが新しい方式になる。書かなければ今までどおり（許可フォルダ＝`read_roots` だけ）。
+
+| 項目 | 意味 |
+|---|---|
+| `read_all` | 本人の依頼元（`owner_sources`）は Dropbox 全体を一覧・検索・読み取りできる（一番上 `/` の一覧も）。owner でない依頼元は今までどおり `read_roots` の中だけ |
+| `owner_sources` | 機微を返してよい依頼元（例：`human-cli`・`duet-commander`）。省略時は `human-cli` だけ。owner には `external` の絞り込みを使わない。read_all の無い business では効かない |
+| `deny_roots`・`deny_names` | 除外（forbidden）。**誰にも**名前も中身も返さない。場所は空白を詰めた形でも比べる（`/X/会社` で `/X/会　社` も断る） |
+| `sensitive_roots`・`sensitive_names` | 機微。読めるが、返すのは owner だけ。`sensitive_names` は path のどの部分にも効く（写しの場所にも効く） |
+
+名前の規則（read_all の business・コードの下限・config で外せない）：
+- 除外：秘密・認証・鍵（`SECRET_NAME_TERMS`、単語としての `token`・`private`、鍵・認証の拡張子〈`SECRET_EXTS`・後ろに別の拡張子が続く形も〉、`.env` の形）
+- 機微：個人・人事・労務・お金（`SENSITIVE_NAME_TERMS`・拡張子 `.key`〈Keynote と衝突するので除外にしない〉）
+- 本人確認書類・印影などを除外にするかは config の `deny_names`（Human が決める）
+
+守り：
+- owner でない依頼元の依頼では、隠す場所（除外・機微）の中に Dropbox の list・metadata を呼ばない（`resolveReal` の各段で `hiddenFor`）。どれも同じ code `dropbox_path_not_allowed`。解決の途中の一覧からも隠す子を先に除く（隠した物は「無い」と同じ）
+- `dropbox-preflight` は `sensitive_roots` も在るかを確かめる（NFKC で揃わない書き間違いで素通しにしない）。本番の config を変えたら preflight を通す
+- 検索の件数・`truncated` は見える結果だけで決める（隠した一致の在ることを教えない）。隠す名前を探す検索語は受けない（`queryHiddenFor`）
+- 書く道は変えない（読みの資格情報は書けない・削除・移動・上書きの intent は無い）。`normPath('/')` は null のまま（一番上は一覧の handler だけが特別に扱う）
+- 空白：Dropbox の検索は空白を無視する（実測）。path の解決は、畳んだ形で無ければ空白を詰めた形で、ただ 1 つの時だけ選ぶ（2 つ以上は `dropbox_path_ambiguous`）
+
+試験：`tests/dropbox-read-all-20261212.test.mjs`。

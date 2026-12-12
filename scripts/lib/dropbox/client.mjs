@@ -100,9 +100,15 @@ export function createDropbox({ role, credentials, fetchImpl = fetch, api = API,
       }
     },
     /** 名前・中身の検索（path の下だけ）。結果は file の要点だけ */
-    async search(query, { path, max = 50, filenameOnly = false, signal } = {}) {
+    async search(query, { path, max = 50, filenameOnly = false, includeFolders = false, signal } = {}) {
       const j = await rpc('files/search_v2', { query: String(query).slice(0, 200), options: { path, max_results: Math.min(max, 100), file_status: 'active', filename_only: filenameOnly } }, signal);
-      return (j.matches ?? []).map((m) => m.metadata?.metadata).filter((x) => x && x['.tag'] === 'file').map((e) => ({ name: e.name, path: e.path_display, size: e.size, rev: e.rev, server_modified: e.server_modified }));
+      const rows = (j.matches ?? []).map((m) => m.metadata?.metadata).filter((x) => x && (x['.tag'] === 'file' || (includeFolders && x['.tag'] === 'folder')));
+      // includeFolders（2026-12-12・read_all の検索）：folder の一致も tag 付きで返す。既定は今までどおり file だけ・同じ形
+      const out = rows.map((e) => (includeFolders
+        ? (e['.tag'] === 'folder' ? { tag: 'folder', name: e.name, path: e.path_display } : { tag: 'file', name: e.name, path: e.path_display, size: e.size, rev: e.rev, server_modified: e.server_modified })
+        : { name: e.name, path: e.path_display, size: e.size, rev: e.rev, server_modified: e.server_modified }));
+      Object.defineProperty(out, 'hasMore', { value: j.has_more === true }); // Dropbox に続きがあるか（数えない印・配列の形は変えない）
+      return out;
     },
     async metadata(path, { ids = false, signal } = {}) {
       const e = await rpc('files/get_metadata', { path }, signal);

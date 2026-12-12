@@ -33,7 +33,10 @@ export function exposure(config, { catalog = loadCatalog(), only = null } = {}) 
       }
       const d = config.dropbox?.businesses?.[business];
       const n = (k) => (Array.isArray(d?.[k]) ? d[k].length : 0);
-      rows.push({ source, business, classes, dropbox: d ? { read_only: d.read_only === true, read_roots: n('read_roots'), schedule_files: n('schedule_files'), estimate_roots: n('estimate_roots'), pdf_roots: n('pdf_roots'), deny_roots: n('deny_roots'), deny_names: n('deny_names') } : null });
+      // read_all（2026-12-12）の business だけ：その source に全体が効くか・機微を返すか・機微の数（名前は出さない）。read_all の無い business の行は今までと同じ形
+      const owners = Array.isArray(d?.owner_sources) ? d.owner_sources : ['human-cli'];
+      const all = d?.read_all === true ? { read_all: owners.includes(source), sensitive_visible: owners.includes(source), sensitive_roots: n('sensitive_roots'), sensitive_names: n('sensitive_names') } : {};
+      rows.push({ source, business, classes, dropbox: d ? { read_only: d.read_only === true, read_roots: n('read_roots'), schedule_files: n('schedule_files'), estimate_roots: n('estimate_roots'), pdf_roots: n('pdf_roots'), deny_roots: n('deny_roots'), deny_names: n('deny_names'), ...all } : null });
     }
   }
   return { rows };

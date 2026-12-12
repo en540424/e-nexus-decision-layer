@@ -98,8 +98,8 @@
     "dropbox.list": {
       "class": "auto", "handler": "dropbox.list", "timeout_ms": 30000, "max_params_bytes": 14000,
       "flags": { "work_center": "operations", "execution_mode": "interactive", "environment": "dev", "touches_secrets": false, "paid_api": false, "external_send": false, "production_change": false, "irreversible": false },
-      "params_schema": { "type": "object", "required": ["path"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 2, "maxLength": 1024, "pattern": "^/" } } },
-      "note": "許可フォルダの中の 1 つのフォルダの一覧（読み取り専用）"
+      "params_schema": { "type": "object", "required": ["path"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1, "maxLength": 1024, "pattern": "^/" } } },
+      "note": "許可フォルダの中の 1 つのフォルダの一覧（読み取り専用）。2026-12-12：read_all の business の本人の依頼元（owner_sources）は Dropbox 全体（path「/」＝一番上も）。除外は名前も出さない"
     },
     "schedule.read": {
       "class": "auto", "handler": "schedule.read", "timeout_ms": 45000, "max_params_bytes": 14000,
