@@ -76,6 +76,7 @@ Google の公式の説明（2026-12-12 に読んだもの）：
    - 【1】ではドライブのファイルの表示とダウンロード（読み取り）だけ、【2】ではこのアプリで使うファイルだけ（drive.file）を求める説明が出ていることを確かめて「続行」。画面の文言は Google が決める（未確認）。
    - drive.file の Google の説明に「削除」が含まれていても、それは範囲の説明。この道具には削除の関数が無い。
    - Terminal の最後に「結果：read＝保存した・write＝保存した」と出れば終わり。
+   - 貼らずに済ませる方法（2026-12-12 実施）：Google Cloud で落としたデスクトップ アプリの JSON を 2 つ渡す。`node …/gdrive-auth.mjs --client-json-read <mac-mini-read の JSON> --client-json-write <mac-mini-write の JSON>`。Claude Code が実行でき、Human はブラウザの「許可」を押すだけ。JSON の中身は画面に出さない。読み取り用と保存用が同じクライアントなら断る。Keychain に入ったら（`--status`）、JSON は Human の確認の後に消す。
 8. `node ~/e-nexus-runtime/e-nexus-decision-layer/scripts/gdrive-auth.mjs --status` で、read と write の 3 項目ずつ（計 6 項目）が「あり」になっていることを確かめる。
 
 戻し方：

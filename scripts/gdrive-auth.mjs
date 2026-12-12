@@ -6,6 +6,8 @@
  *   node scripts/gdrive-auth.mjs                 … client ID と client secret を 1 回聞き（画面に出さない）、read → write の順にブラウザで許可（2 回）→ Keychain に保存
  *   node scripts/gdrive-auth.mjs --role read     … read だけ（write も同じ）
  *   node scripts/gdrive-auth.mjs --status        … Keychain に項目が在るかだけを出す（値は出さない）
+ *   node scripts/gdrive-auth.mjs --client-json-read <file> --client-json-write <file>
+ *                                                … Google Cloud から落とした Desktop app の JSON から読む（貼り付けなし・Claude Code が実行できる。値は画面に出さない）
  *
  * 守り：
  *   - 役ごとに 1 つの scope だけを求める。Google が返した scope にそれ以外が 1 つでも在れば保存しない（gdrive_scope_too_broad）
@@ -14,6 +16,7 @@
  * 保存先：Keychain（service E-NEXUS/edl/gdrive-<read|write>-client-id・-client-secret・-refresh-token・account e-nexus）
  */
 import { createHash, randomBytes } from 'node:crypto';
+import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import http from 'node:http';
 import path from 'node:path';
@@ -44,6 +47,16 @@ export function authorizeUrl({ clientId, challenge, redirectUri, state, role = '
 }
 export const CLIENT_ID_RE = /^[0-9]{6,30}-[a-z0-9]{10,64}\.apps\.googleusercontent\.com$/;
 const VALUE_RE = /^[A-Za-z0-9._~+/=-]{8,512}$/;
+
+/** Google Cloud の「デスクトップ アプリ」の JSON（{installed:{client_id,client_secret}}）から読む。形が違えば null（値は出さない） */
+export function loadClientJson(file, { readFile = (p) => fs.readFileSync(p, 'utf8') } = {}) {
+  let j;
+  try { j = JSON.parse(readFile(file)); } catch { return null; }
+  const c = j?.installed;
+  if (!c || typeof c.client_id !== 'string' || typeof c.client_secret !== 'string') return null;
+  if (!CLIENT_ID_RE.test(c.client_id) || !VALUE_RE.test(c.client_secret)) return null;
+  return { clientId: c.client_id, clientSecret: c.client_secret };
+}
 
 /** Terminal で入力を受ける（hidden：入力の文字を画面に出さない） */
 async function ask(prompt, { hidden = false } = {}) {
@@ -102,9 +115,10 @@ async function authorizeRole(role, { clientId, clientSecret }) {
   const port = await new Promise((r) => waitForCode.server.once('ready', r));
   const redirectUri = `http://127.0.0.1:${port}`;
   const url = authorizeUrl({ clientId, challenge, redirectUri, state, role });
-  console.log('ブラウザで Google の画面を開きます。開かない時は、次の URL を Safari か Chrome に貼ってください：');
-  console.log(url);
-  spawnSync('/usr/bin/open', [url], { stdio: 'ignore' });
+  // URL には client ID が入るので、ブラウザが開かなかった時だけ出す
+  console.log('ブラウザで Google の画面を開きます。「許可」を押してください。');
+  const opened = spawnSync('/usr/bin/open', [url], { stdio: 'ignore' });
+  if (opened.status !== 0) { console.log('ブラウザが開きませんでした。次の URL を Safari か Chrome に貼ってください：'); console.log(url); }
   let code;
   try { code = await waiting; } catch (e) { console.error(`止まりました：${e.message === 'timeout' ? '5 分以内に許可されませんでした' : '許可されませんでした'}。この役は保存していません。`); return false; }
   const t = await exchange({ clientId, clientSecret, code, verifier, redirectUri });
@@ -133,6 +147,20 @@ async function main() {
   const roles = ri >= 0 ? [process.argv[ri + 1]] : ['read', 'write'];
   if (roles.some((r) => !SCOPE_BY_ROLE[r])) { console.error('--role は read か write'); process.exit(2); }
   console.log('Google Drive の接続を作ります（読み取り＝drive.readonly と、成果物の保存＝drive.file）。値は画面に出しません。');
+  const argOf = (k) => { const i = process.argv.indexOf(k); return i >= 0 ? process.argv[i + 1] : null; };
+  const jr = argOf('--client-json-read');
+  const jw = argOf('--client-json-write');
+  if (jr || jw) {
+    const fromJson = { read: jr ? loadClientJson(jr) : null, write: jw ? loadClientJson(jw) : null };
+    const missing = roles.filter((r) => !fromJson[r]);
+    if (missing.length) { console.error(`JSON を読めませんでした（${missing.join('・')}）。Desktop app の JSON か確かめてください。保存していません。`); process.exit(1); }
+    if (fromJson.read && fromJson.write && fromJson.read.clientId === fromJson.write.clientId) { console.error('読み取り用と保存用が同じクライアントです。別のクライアントの JSON を渡してください。保存していません。'); process.exit(1); }
+    const results = [];
+    for (const role of roles) results.push(await authorizeRole(role, fromJson[role]));
+    console.log(`\n結果：${roles.map((r, i) => `${r}＝${results[i] ? '保存した' : '保存していない'}`).join('・')}`);
+    if (results.some((x) => !x)) process.exit(1);
+    return;
+  }
   const clientId = await ask('クライアント ID（…apps.googleusercontent.com）を貼って Enter（画面には出ません）: ', { hidden: true });
   if (!CLIENT_ID_RE.test(clientId)) { console.error('クライアント ID の形が違います（…apps.googleusercontent.com で終わる値）。保存していません。'); process.exit(1); }
   const clientSecret = await ask('クライアント シークレット（GOCSPX-…）を貼って Enter（画面には出ません）: ', { hidden: true });

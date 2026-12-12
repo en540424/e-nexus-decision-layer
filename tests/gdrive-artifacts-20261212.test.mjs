@@ -299,3 +299,16 @@ test('下書きの場所（files.drafts_area）が無ければ、drafts を使�
     assert.match(r.error.code, /^gdrive_drafts_not_configured$|^files_/);
   } finally { await w.close(); }
 });
+
+test('gdrive-auth の --client-json：Desktop app の JSON だけを受ける（web・形の違う値・壊れた JSON は null）', async () => {
+  const { loadClientJson } = await import('../scripts/gdrive-auth.mjs');
+  const id = '123456789012-abcdefghijklmnop0123456789abcdef.apps.googleusercontent.com';
+  const sec = 'GOCSPX-fake_value_for_test_only';
+  const as = (o) => ({ readFile: () => JSON.stringify(o) });
+  assert.deepEqual(loadClientJson('x', as({ installed: { client_id: id, client_secret: sec } })), { clientId: id, clientSecret: sec });
+  assert.equal(loadClientJson('x', as({ web: { client_id: id, client_secret: sec } })), null);
+  assert.equal(loadClientJson('x', as({ installed: { client_id: 'not-an-id', client_secret: sec } })), null);
+  assert.equal(loadClientJson('x', as({ installed: { client_id: id, client_secret: 'bad value with space' } })), null);
+  assert.equal(loadClientJson('x', { readFile: () => '{broken' }), null);
+  assert.equal(loadClientJson('x', { readFile: () => { throw new Error('ENOENT'); } }), null);
+});
