@@ -138,6 +138,29 @@ test('Jev question: only selection is asked (choice with criteria for all six va
   for (const [value, text] of Object.entries(direct.criteria)) assert.ok(typeof text === 'string' && text.length > 0, value);
 });
 
+test('Jev input notes: every input enum value has a fixed English description; only the supplied values ride along as input_notes', () => {
+  const STEERING = [/answer true/i, /answer false/i, /always choose/i, /you must choose/i, /always say/i, /\bprefer\b/i];
+  const texts = [];
+  for (const [name, prop] of Object.entries(INPUT.properties)) {
+    if (!Array.isArray(prop.enum)) continue;
+    for (const v of prop.enum) {
+      if (v === null) continue;
+      const text = prop['x-enum-descriptions']?.[v];
+      assert.ok(typeof text === 'string' && text.length > 20, `${name}.${v} needs a description`);
+      texts.push(text);
+    }
+    assert.deepEqual(Object.keys(prop['x-enum-descriptions']).sort(), prop.enum.filter((v) => v !== null).sort(), `${name}: no stray descriptions`);
+  }
+  for (const t of texts) for (const re of STEERING) assert.ok(!re.test(t), `steering phrase ${re} in: ${t.slice(0, 60)}`);
+  const input = baseInput();
+  const { request } = buildJevRequest({ decisionType: DT_ID, input, inputSchema: INPUT, outcomeSchema: OUTCOME, candidates: [] });
+  const expected = Object.fromEntries(Object.entries(input).filter(([, v]) => typeof v === 'string').map(([k, v]) => [k, INPUT.properties[k]['x-enum-descriptions'][v]]));
+  assert.deepEqual(request.state.input_notes, expected);
+  assert.ok(!('option_c' in request.state.input_notes), 'an empty slot adds no note');
+  assert.deepEqual(request.state.input, baseInput(), 'input itself is passed unchanged');
+  assert.deepEqual(validate(INPUT, input), [], 'descriptions are inert for input validation');
+});
+
 test('Jev picks a supplied option: outcome carries the slot only, no review; Jev saw exactly the closed input', async () => {
   const seen = [];
   const r = await productionEngine(fakeProvider({ choice: 'option_a', confidence: 0.92 }, { seen })).decide(req(baseInput()));

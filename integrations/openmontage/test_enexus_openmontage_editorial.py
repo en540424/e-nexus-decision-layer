@@ -114,6 +114,10 @@ class InterpretTest(unittest.TestCase):
         # option_a を確信して選んでも、human_review_required が立っていれば Human
         flagged = ed.interpret(ok_envelope({"selection": "option_a", "human_review_required": True}), self.SLOT_MAP)
         self.assertEqual(flagged["action"], "human-review")
+        # tier が auto で印も立っていなくても、human_gate が Human を求めていれば Human（tier と human_gate は別々に見る）
+        gated = ed.interpret(ok_envelope({"selection": "option_a", "human_review_required": False}, human_gate={"required": True}), self.SLOT_MAP)
+        self.assertEqual((gated["action"], gated["reason"], gated["candidate_id"]), ("human-review", "LOW_CONFIDENCE_OR_HUMAN_GATE", None))
+        self.assert_never_approval(gated)
         for odd in (["option_a"], {"slot": "option_a"}, 1):
             i = ed.interpret(ok_envelope({"selection": odd, "human_review_required": False}), self.SLOT_MAP)
             self.assertEqual((i["action"], i["reason"]), ("human-review", "UNKNOWN_SELECTION"), repr(odd))

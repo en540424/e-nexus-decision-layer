@@ -1,7 +1,7 @@
 {
   "$id": "edl/openmontage/editorial-choice",
   "title": "OpenMontageEditorialChoice",
-  "description": "2026-12-18 OpenMontage MA-29 Gate 10。手元で絞った最大3つの演出（効果・制作方法）の中から、そのショットに使うものを型付きで推薦する。input は抽象化した条件と候補の種類だけで、購入ファイル名・映像・保存パス・個人データは入れない（closed）。outcome の selection は固定 enum（none / option_a〜c / replace_source / review）で、候補 ID への写像と「渡していない slot を選んでいないか」の照合は OpenMontage 側が行う。推薦は編集・公開・ネットワーク・支出の許可ではない。outcome 配下の description / x-enum-descriptions は Jev へ送る判断基準（英語）。",
+  "description": "2026-12-18 OpenMontage MA-29 Gate 10。手元で絞った最大3つの演出（効果・制作方法）の中から、そのショットに使うものを型付きで推薦する。input は抽象化した条件と候補の種類だけで、購入ファイル名・映像・保存パス・個人データは入れない（closed）。outcome の selection は固定 enum（none / option_a〜c / replace_source / review）で、候補 ID への写像と「渡していない slot を選んでいないか」の照合は OpenMontage 側が行う。推薦は編集・公開・ネットワーク・支出の許可ではない。outcome 配下の description / x-enum-descriptions は Jev へ送る判断基準（英語）。input 配下の x-enum-descriptions は、渡した値の意味だけを state.input_notes として Jev へ添える固定文（英語・2026-12-18 追加。種類と状態の名前からの読みで、意味の確定は Human）。",
   "type": "object",
   "properties": {
     "input": {
@@ -28,7 +28,14 @@
             "reveal",
             "transition",
             "brand"
-          ]
+          ],
+          "x-enum-descriptions": {
+            "hook": "The opening shot whose job is to catch the viewer's attention in the first seconds.",
+            "proof": "A shot that shows something the viewer should be able to read and believe, such as a real screen, a place or a recorded result.",
+            "reveal": "A shot that discloses something new, such as a feature, a place or a result, after a build-up.",
+            "transition": "A bridge between two sections; it carries the viewer from one idea to the next rather than presenting content itself.",
+            "brand": "A shot that presents the name, logo or identity of the product or organisation."
+          }
         },
         "viewer_effect": {
           "type": "string",
@@ -38,7 +45,14 @@
             "clarity",
             "anticipation",
             "calm"
-          ]
+          ],
+          "x-enum-descriptions": {
+            "joy": "The viewer should feel delight or festive excitement.",
+            "trust": "The viewer should come away believing that what is shown is real and dependable.",
+            "clarity": "The viewer should understand the shown information quickly and without effort.",
+            "anticipation": "The viewer should want to see what comes next.",
+            "calm": "The viewer should feel settled and unhurried."
+          }
         },
         "source_quality": {
           "type": "string",
@@ -46,7 +60,12 @@
             "viable",
             "replace",
             "uncertain"
-          ]
+          ],
+          "x-enum-descriptions": {
+            "viable": "The source footage or image is good enough to carry the shot, with or without a treatment.",
+            "replace": "The source cannot carry the shot even with a treatment; a different source is needed.",
+            "uncertain": "Whether the source can carry the shot has not been established."
+          }
         },
         "readability": {
           "type": "string",
@@ -54,7 +73,12 @@
             "protected",
             "keep-source-clear",
             "uncertain"
-          ]
+          ],
+          "x-enum-descriptions": {
+            "protected": "Text, maps or interface elements the viewer must read are not at risk from a treatment: they stay clear of overlays or have been checked to remain legible.",
+            "keep-source-clear": "The source itself is what the viewer must read, so nothing should be laid over it.",
+            "uncertain": "Whether the elements the viewer must read stay legible under a treatment has not been checked."
+          }
         },
         "rights": {
           "type": "string",
@@ -62,7 +86,12 @@
             "checked",
             "unknown",
             "restricted"
-          ]
+          ],
+          "x-enum-descriptions": {
+            "checked": "Usage rights for the source and for every supplied option have been confirmed for this use.",
+            "unknown": "Usage rights for the source or for an option have not been confirmed.",
+            "restricted": "The licence or permission of the source or of an option does not allow this use."
+          }
         },
         "candidate_credit_state": {
           "type": "string",
@@ -71,7 +100,13 @@
             "existing-pool-quoted",
             "unconfirmed",
             "outside-limit"
-          ]
+          ],
+          "x-enum-descriptions": {
+            "local-only": "Every supplied option can be produced with tools and assets already on hand; using any of them spends no service credits.",
+            "existing-pool-quoted": "At least one option would use credits of an already-contracted service, and its cost has been quoted within that existing credit pool.",
+            "unconfirmed": "The credit cost of an option, or which credit pool it would be charged to, has not been confirmed.",
+            "outside-limit": "An option would exceed the credit limit set for this work."
+          }
         },
         "option_count": {
           "type": "integer",
@@ -88,7 +123,16 @@
             "transition-preview",
             "atmosphere-preview",
             "contracted-generation-proposal"
-          ]
+          ],
+          "x-enum-descriptions": {
+            "recorded-proof": "A treatment whose real output has already been produced and recorded, so how it looks is known.",
+            "readable-type-proof": "A typography or title treatment whose rendered lettering has been checked to be readable.",
+            "information-motion-proof": "An information graphic or motion treatment, such as a map, label or call-out, whose rendered output has been checked.",
+            "local-3d-proof": "A 3D element rendered locally whose output has been checked.",
+            "transition-preview": "A transition effect between shots that has only been previewed; its final render on this shot has not been checked.",
+            "atmosphere-preview": "An atmospheric effect, such as light, particles or texture, that has only been previewed; its final render on this shot has not been checked.",
+            "contracted-generation-proposal": "A proposal to generate new material with an already-contracted external generation service; nothing has been generated for this shot yet. Recommending it does not approve generation or spending."
+          }
         },
         "option_b": {
           "enum": [
@@ -100,7 +144,16 @@
             "transition-preview",
             "atmosphere-preview",
             "contracted-generation-proposal"
-          ]
+          ],
+          "x-enum-descriptions": {
+            "recorded-proof": "A treatment whose real output has already been produced and recorded, so how it looks is known.",
+            "readable-type-proof": "A typography or title treatment whose rendered lettering has been checked to be readable.",
+            "information-motion-proof": "An information graphic or motion treatment, such as a map, label or call-out, whose rendered output has been checked.",
+            "local-3d-proof": "A 3D element rendered locally whose output has been checked.",
+            "transition-preview": "A transition effect between shots that has only been previewed; its final render on this shot has not been checked.",
+            "atmosphere-preview": "An atmospheric effect, such as light, particles or texture, that has only been previewed; its final render on this shot has not been checked.",
+            "contracted-generation-proposal": "A proposal to generate new material with an already-contracted external generation service; nothing has been generated for this shot yet. Recommending it does not approve generation or spending."
+          }
         },
         "option_c": {
           "enum": [
@@ -112,7 +165,16 @@
             "transition-preview",
             "atmosphere-preview",
             "contracted-generation-proposal"
-          ]
+          ],
+          "x-enum-descriptions": {
+            "recorded-proof": "A treatment whose real output has already been produced and recorded, so how it looks is known.",
+            "readable-type-proof": "A typography or title treatment whose rendered lettering has been checked to be readable.",
+            "information-motion-proof": "An information graphic or motion treatment, such as a map, label or call-out, whose rendered output has been checked.",
+            "local-3d-proof": "A 3D element rendered locally whose output has been checked.",
+            "transition-preview": "A transition effect between shots that has only been previewed; its final render on this shot has not been checked.",
+            "atmosphere-preview": "An atmospheric effect, such as light, particles or texture, that has only been previewed; its final render on this shot has not been checked.",
+            "contracted-generation-proposal": "A proposal to generate new material with an already-contracted external generation service; nothing has been generated for this shot yet. Recommending it does not approve generation or spending."
+          }
         }
       },
       "oneOf": [
