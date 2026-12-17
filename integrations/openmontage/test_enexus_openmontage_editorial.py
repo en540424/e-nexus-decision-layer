@@ -58,6 +58,11 @@ class RequestBuilderTest(unittest.TestCase):
             {**SHOT, "candidates": [{"id": "a", "kind": "Flash_A.mov"}]},
             {**SHOT, "candidates": [{"id": "a", "kind": "transition-preview"}, {"id": "a", "kind": "atmosphere-preview"}]},
             {**SHOT, "shot_role": "ending"},
+            {k: v for k, v in SHOT.items() if k != "candidates"},
+            {**{k: v for k, v in SHOT.items() if k != "candidates"}, "candidate": SHOT["candidates"]},
+            {**SHOT, "candidates": {}},
+            {**SHOT, "candidates": None},
+            {**SHOT, "candidates": ""},
             [],
         ]
         for shot in bad:
@@ -100,6 +105,7 @@ class InterpretTest(unittest.TestCase):
             "UNKNOWN_SELECTION": ok_envelope({"selection": "option_z", "human_review_required": False}),
             "LOW_CONFIDENCE_OR_HUMAN_GATE": ok_envelope({"selection": "option_a", "human_review_required": False}, tier="review"),
             "ESCALATED": ok_envelope({"escalated": True}, tier="human"),
+            "WRONG_DECISION_TYPE": ok_envelope({"selection": "option_a", "human_review_required": False}, decision_type="paid-generation-gate"),
         }
         for reason, envelope in cases.items():
             i = ed.interpret(envelope, self.SLOT_MAP)
@@ -108,6 +114,9 @@ class InterpretTest(unittest.TestCase):
         # option_a を確信して選んでも、human_review_required が立っていれば Human
         flagged = ed.interpret(ok_envelope({"selection": "option_a", "human_review_required": True}), self.SLOT_MAP)
         self.assertEqual(flagged["action"], "human-review")
+        for odd in (["option_a"], {"slot": "option_a"}, 1):
+            i = ed.interpret(ok_envelope({"selection": odd, "human_review_required": False}), self.SLOT_MAP)
+            self.assertEqual((i["action"], i["reason"]), ("human-review", "UNKNOWN_SELECTION"), repr(odd))
         for envelope in (None, {"ok": True, "decision": None}, {"ok": False, "error": {"code": "GATEWAY_TIMEOUT"}}):
             i = ed.interpret(envelope, self.SLOT_MAP)
             self.assertEqual((i["status"], i["action"]), ("unavailable", "human-review"))
@@ -147,6 +156,18 @@ class RealGatewayRoundTripTest(unittest.TestCase):
         self.assertIsNone(i["candidate_id"])
         trace = envelope["decision"]["fallback"]["trace"]
         self.assertFalse(any(t.get("networked") for t in trace))
+
+    def test_explicit_empty_candidates_still_keep_source(self):
+        env, _ = self.env()
+        i, _ = ed.decide({**SHOT, "candidates": []}, env=env)
+        self.assertEqual(i["action"], "keep-source")
+
+    def test_contracted_proposal_said_to_be_local_only_is_held(self):
+        env, _ = self.env()
+        shot = {**SHOT, "candidates": [{"id": "gen:runway-01", "kind": "contracted-generation-proposal"}]}
+        i, envelope = ed.decide(shot, env=env)
+        self.assertEqual(envelope["decision"]["resolved_by"], "rules")
+        self.assertEqual(i["action"], "human-review")
 
     def test_cli_entrypoint(self):
         env, _ = self.env()

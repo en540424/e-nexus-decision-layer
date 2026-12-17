@@ -199,6 +199,45 @@
           "then": {
             "human_review_required": true
           }
+        },
+        {
+          "id": "option-a-supplied",
+          "if": {
+            "selection": "option_a"
+          },
+          "then": {
+            "input.option_a": {
+              "not_in": [
+                null
+              ]
+            }
+          }
+        },
+        {
+          "id": "option-b-supplied",
+          "if": {
+            "selection": "option_b"
+          },
+          "then": {
+            "input.option_b": {
+              "not_in": [
+                null
+              ]
+            }
+          }
+        },
+        {
+          "id": "option-c-supplied",
+          "if": {
+            "selection": "option_c"
+          },
+          "then": {
+            "input.option_c": {
+              "not_in": [
+                null
+              ]
+            }
+          }
         }
       ],
       "properties": {

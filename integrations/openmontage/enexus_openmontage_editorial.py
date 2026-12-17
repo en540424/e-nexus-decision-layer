@@ -55,9 +55,10 @@ def build_editorial_choice_request(shot):
     """shot -> (request, slot_map, digest)。slot_map は slot -> 手元 ID で、Gateway へは送らない。"""
     if not isinstance(shot, dict):
         raise ShotError("shot must be an object")
-    candidates = shot.get("candidates") or []
+    candidates = shot.get("candidates")
     if not isinstance(candidates, list) or len(candidates) > len(SLOTS):
-        raise ShotError("candidates must be a list of at most three")
+        # 無い・綴り違い・リストでない候補を「候補0」とみなすと、keep-source が自動で返ってしまう
+        raise ShotError("candidates must be given as a list of at most three ([] for none)")
     seen = set()
     for c in candidates:
         if not isinstance(c, dict) or not isinstance(c.get("id"), str) or not transport._ID_PATTERN.match(c["id"]):
@@ -106,10 +107,14 @@ def interpret(envelope, slot_map, digest=None):
         return human("unavailable", (env.get("error") or {}).get("code", "GATEWAY_UNAVAILABLE"),
                      failure_policy=(env.get("failure") or {}).get("policy", "human-required"))
     d = envelope["decision"]
-    o = d.get("outcome") or {}
+    o = d.get("outcome") if isinstance(d.get("outcome"), dict) else {}
     meta = {"selection": o.get("selection"), "tier": d.get("tier"), "resolved_by": d.get("resolved_by"),
             "request_id": envelope.get("request_id"), "environment": (envelope.get("gateway") or {}).get("environment")}
     selection = o.get("selection")
+    if not isinstance(selection, str):
+        selection = None
+    if d.get("decision_type") not in (None, DECISION_TYPE):
+        return human("decided", "WRONG_DECISION_TYPE", **meta)
     if o.get("escalated") is True:
         return human("decided", "ESCALATED", **meta)
     if selection in SLOTS and selection not in slot_map:
@@ -141,7 +146,7 @@ def main(argv=None):
     try:
         shot = json.loads(sys.stdin.buffer.read().decode("utf-8"))
         interpretation, envelope = decide(shot)
-    except (ValueError, ShotError) as error:
+    except ValueError as error:  # ShotError と JSON の誤り
         emit({"decision_type": DECISION_TYPE, "status": "invalid", "error": str(error)[:200]})
         return 2
     out = {"interpretation": interpretation, "envelope": envelope} if "--json" in argv else interpretation

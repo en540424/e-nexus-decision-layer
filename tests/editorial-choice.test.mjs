@@ -111,6 +111,11 @@ test('rules: rights, credits, readability and source quality decide deterministi
     [{ source_quality: 'replace' }, 'replace_source'],
     [{ source_quality: 'uncertain' }, 'review'],
     [{ readability: 'keep-source-clear' }, 'none'],
+    // 矛盾：手元だけと言いながら契約サービスの生成案が候補にある（どの slot でも）
+    [{ option_a: 'contracted-generation-proposal' }, 'review'],
+    [{ option_b: 'contracted-generation-proposal' }, 'review'],
+    [{ option_count: 3, option_c: 'contracted-generation-proposal' }, 'review'],
+    [{ candidate_credit_state: 'existing-pool-quoted', option_a: 'contracted-generation-proposal' }, null],
     [{ option_count: 0, option_a: null, option_b: null }, 'none'],
     // 順序：権利の問題は元素材の差し替えより先に止める
     [{ rights: 'restricted', source_quality: 'replace' }, 'review'],
@@ -147,6 +152,17 @@ test('Jev answers review → human_review_required is derived true and the tier 
   assert.equal(r.outcome.selection, 'review');
   assert.equal(r.outcome.human_review_required, true);
   assert.equal(r.tier, 'human');
+});
+
+test('Jev picks a slot that was not supplied → invariant violation → confidence 0 → human (not auto)', async () => {
+  for (const [input, choice] of [[baseInput(), 'option_c'],
+    [baseInput({ option_count: 1, option_b: null }), 'option_b']]) {
+    const r = await productionEngine(fakeProvider({ choice, confidence: 0.95 })).decide(req(input));
+    assert.equal(r.tier, 'human', `${choice} with option_count ${input.option_count}`);
+    assert.notEqual(r.confidence, 0.95);
+  }
+  const ok = await productionEngine(fakeProvider({ choice: 'option_b', confidence: 0.95 })).decide(req(baseInput()));
+  assert.equal(ok.tier, 'auto', 'a supplied slot still resolves normally');
 });
 
 test('no key / network gate off: rules miss → Jev not sent → mock-jev unsupported → human escalation', async () => {

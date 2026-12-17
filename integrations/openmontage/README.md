@@ -150,7 +150,7 @@ asset request（OpenMontage workflow が組む構造情報。`tool.estimate_cost
 
 `enexus_openmontage_editorial.py` は、OpenMontage が手元で絞った最大3つの演出候補（`id` は手元の ID、`kind` は固定の種類）とショットの条件を受け、
 候補を `option_a`〜`option_c` の slot に置いて `editorial-choice` を呼ぶ。Gateway へ送るのは条件と候補の種類だけで、手元 ID・ファイル名・パスは送らない。
-戻った slot を同じ候補集合の手元 ID へ戻し（`candidate_id`）、集合の指紋 `candidate_set_sha256` を添える。渡していない slot・`review`・確信が低い判定・取得できない判定は `action: human-review`。
+戻った slot を同じ候補集合の手元 ID へ戻し（`candidate_id`）、集合の指紋 `candidate_set_sha256` を添える（受け手は照合しない。推薦を当てはめる側が、当てはめる候補集合の指紋と比べる）。`candidates` が無い・リストでないときは止める（候補が無いなら `[]` を明示する）。渡していない slot・`review`・確信が低い判定・取得できない判定は `action: human-review`。
 どの結果も編集・公開・ネットワーク・支出の許可ではない（`grants: none`）。
 
 ```text
