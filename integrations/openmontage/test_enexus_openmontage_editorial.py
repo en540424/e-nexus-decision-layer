@@ -1,0 +1,163 @@
+"""editorial-choice 受け手のテスト（stdlib unittest。npm test とは別に実行する）。
+
+    python -m unittest discover -s integrations/openmontage -p "test_*.py"
+
+- request builder：Gateway へ手元 ID・パス・ファイル名を送らない。候補は最大3つ・種類は固定・重複しない
+- interpret：slot を同じ候補集合の手元 ID へ戻す。渡していない slot・review・低い確信・取得できない判定は Human
+- 実 Gateway CLI との往復（ネットワーク無し・usage は tmp）
+"""
+import json
+import os
+import re
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+import enexus_openmontage_editorial as ed
+
+REPO = Path(__file__).resolve().parents[2]
+
+SHOT = {"shot_role": "proof", "viewer_effect": "clarity", "source_quality": "viable", "readability": "protected",
+        "rights": "checked", "candidate_credit_state": "local-only",
+        "candidates": [{"id": "vp:essential-overlays-570e64ed1c5a6b19", "kind": "transition-preview"},
+                       {"id": "om:title-card-07", "kind": "readable-type-proof"}]}
+
+
+def ok_envelope(outcome, tier="auto", **decision):
+    return {"contract_version": "1", "ok": True, "request_id": "req_x",
+            "decision": {"outcome": outcome, "tier": tier, "confidence": 0.9, "resolved_by": "jev",
+                         "human_gate": {"required": tier != "auto"}, **decision},
+            "gateway": {"environment": "dev"}}
+
+
+class RequestBuilderTest(unittest.TestCase):
+    def test_slots_carry_kinds_only_and_ids_stay_local(self):
+        request, slot_map, digest = ed.build_editorial_choice_request(SHOT)
+        self.assertEqual(request["decision_type"], "editorial-choice")
+        self.assertEqual(request["input"]["option_count"], 2)
+        self.assertEqual(request["input"]["option_a"], "transition-preview")
+        self.assertEqual(request["input"]["option_b"], "readable-type-proof")
+        self.assertIsNone(request["input"]["option_c"])
+        self.assertEqual(slot_map, {"option_a": "vp:essential-overlays-570e64ed1c5a6b19", "option_b": "om:title-card-07"})
+        sent = json.dumps(request)
+        for c in SHOT["candidates"]:
+            self.assertNotIn(c["id"], sent)
+        self.assertEqual(len(digest), 64)
+
+    def test_unsure_conditions_fall_to_the_review_side(self):
+        request, _, _ = ed.build_editorial_choice_request({**SHOT, "rights": None, "readability": "maybe", "candidate_credit_state": 3})
+        self.assertEqual(request["input"]["rights"], "unknown")
+        self.assertEqual(request["input"]["readability"], "uncertain")
+        self.assertEqual(request["input"]["candidate_credit_state"], "unconfirmed")
+
+    def test_bad_shots_stop_before_the_gateway(self):
+        bad = [
+            {**SHOT, "candidates": SHOT["candidates"] * 2},
+            {**SHOT, "candidates": [{"id": "C:/Users/x/Flash_A.mov", "kind": "transition-preview"}]},
+            {**SHOT, "candidates": [{"id": "a", "kind": "Flash_A.mov"}]},
+            {**SHOT, "candidates": [{"id": "a", "kind": "transition-preview"}, {"id": "a", "kind": "atmosphere-preview"}]},
+            {**SHOT, "shot_role": "ending"},
+            [],
+        ]
+        for shot in bad:
+            with self.assertRaises(ed.ShotError, msg=json.dumps(shot)[:120]):
+                ed.build_editorial_choice_request(shot)
+
+    def test_digest_changes_when_the_set_or_order_changes(self):
+        _, _, d1 = ed.build_editorial_choice_request(SHOT)
+        _, _, d2 = ed.build_editorial_choice_request({**SHOT, "candidates": list(reversed(SHOT["candidates"]))})
+        self.assertNotEqual(d1, d2)
+
+
+class InterpretTest(unittest.TestCase):
+    SLOT_MAP = {"option_a": "vp:a", "option_b": "om:b"}
+
+    def assert_never_approval(self, i):
+        self.assertIs(i["proceed_automatically"], False)
+        for k in i:
+            self.assertIsNone(re.search(r"approv|authori|allow|execute|run_|publish", k), k)
+
+    def test_supplied_slot_maps_back_to_the_local_id(self):
+        i = ed.interpret(ok_envelope({"selection": "option_b", "human_review_required": False}), self.SLOT_MAP, "d" * 64)
+        self.assertEqual(i["action"], "apply-candidate")
+        self.assertEqual(i["candidate_id"], "om:b")
+        self.assertEqual(i["candidate_set_sha256"], "d" * 64)
+        self.assertIs(i["human_check"], False)
+        self.assert_never_approval(i)
+
+    def test_keep_and_replace_source(self):
+        keep = ed.interpret(ok_envelope({"selection": "none", "human_review_required": False}, resolved_by="rules"), self.SLOT_MAP)
+        self.assertEqual((keep["action"], keep["candidate_id"]), ("keep-source", None))
+        rep = ed.interpret(ok_envelope({"selection": "replace_source", "human_review_required": False}), self.SLOT_MAP)
+        self.assertEqual(rep["action"], "replace-source")
+        self.assert_never_approval(rep)
+
+    def test_everything_uncertain_goes_to_human(self):
+        cases = {
+            "SLOT_NOT_SUPPLIED": ok_envelope({"selection": "option_c", "human_review_required": False}),
+            "REVIEW": ok_envelope({"selection": "review", "human_review_required": True}),
+            "UNKNOWN_SELECTION": ok_envelope({"selection": "option_z", "human_review_required": False}),
+            "LOW_CONFIDENCE_OR_HUMAN_GATE": ok_envelope({"selection": "option_a", "human_review_required": False}, tier="review"),
+            "ESCALATED": ok_envelope({"escalated": True}, tier="human"),
+        }
+        for reason, envelope in cases.items():
+            i = ed.interpret(envelope, self.SLOT_MAP)
+            self.assertEqual((i["action"], i["reason"], i["candidate_id"], i["human_check"]), ("human-review", reason, None, True), reason)
+            self.assert_never_approval(i)
+        # option_a を確信して選んでも、human_review_required が立っていれば Human
+        flagged = ed.interpret(ok_envelope({"selection": "option_a", "human_review_required": True}), self.SLOT_MAP)
+        self.assertEqual(flagged["action"], "human-review")
+        for envelope in (None, {"ok": True, "decision": None}, {"ok": False, "error": {"code": "GATEWAY_TIMEOUT"}}):
+            i = ed.interpret(envelope, self.SLOT_MAP)
+            self.assertEqual((i["status"], i["action"]), ("unavailable", "human-review"))
+
+    def test_adapter_source_has_no_engine_specific_names_and_no_openmontage_import(self):
+        src = Path(ed.__file__).read_text(encoding="utf-8")
+        self.assertIsNone(re.search(r"JEV_|AI_GATEWAY_|typesafe|vercel", src, re.I))
+        self.assertIsNone(re.search(r"^\s*(from|import)\s+(tools|lib)\b", src, re.M))
+
+
+class RealGatewayRoundTripTest(unittest.TestCase):
+    def env(self):
+        usage = Path(tempfile.mkdtemp(prefix="edl-om-ed-")) / "usage.jsonl"
+        env = {k: os.environ[k] for k in ("PATH", "Path", "SystemRoot") if k in os.environ}
+        env.update({"EDL_HOME": str(REPO), "EDL_USAGE_PATH": str(usage)})
+        return env, usage
+
+    def test_rules_hold_unclear_rights_without_network(self):
+        env, usage = self.env()
+        i, envelope = ed.decide({**SHOT, "rights": "unknown"}, env=env)
+        self.assertIs(envelope["ok"], True, json.dumps(envelope.get("error")))
+        self.assertEqual(envelope["decision"]["resolved_by"], "rules")
+        self.assertEqual((i["selection"], i["action"]), ("review", "human-review"))
+        row = json.loads(usage.read_text(encoding="utf-8").strip().splitlines()[-1])
+        self.assertEqual(row["application_id"], "openmontage")
+
+    def test_keep_source_clear_is_decided_by_rules(self):
+        env, _ = self.env()
+        i, _ = ed.decide({**SHOT, "readability": "keep-source-clear"}, env=env)
+        self.assertEqual((i["selection"], i["action"], i["human_check"]), ("none", "keep-source", False))
+
+    def test_ordinary_shot_without_network_goes_to_human(self):
+        env, _ = self.env()
+        i, envelope = ed.decide(SHOT, env=env)
+        self.assertIs(envelope["ok"], True)
+        self.assertEqual(i["action"], "human-review")
+        self.assertIsNone(i["candidate_id"])
+        trace = envelope["decision"]["fallback"]["trace"]
+        self.assertFalse(any(t.get("networked") for t in trace))
+
+    def test_cli_entrypoint(self):
+        env, _ = self.env()
+        p = subprocess.run([os.sys.executable, ed.__file__], input=json.dumps({**SHOT, "rights": "restricted"}).encode("utf-8"),
+                           capture_output=True, env=env, timeout=60, cwd=str(Path(ed.__file__).parent))
+        self.assertEqual(p.returncode, 0, p.stderr.decode("utf-8", "replace")[-300:])
+        self.assertEqual(json.loads(p.stdout.decode("utf-8"))["action"], "human-review")
+        bad = subprocess.run([os.sys.executable, ed.__file__], input=b'{"candidates": [{"id": "a", "kind": "x"}]}',
+                             capture_output=True, env=env, timeout=60, cwd=str(Path(ed.__file__).parent))
+        self.assertEqual(bad.returncode, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

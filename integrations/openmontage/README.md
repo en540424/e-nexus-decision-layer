@@ -146,6 +146,17 @@ asset request（OpenMontage workflow が組む構造情報。`tool.estimate_cost
 - 出力の `route` / `next_step` / `tier` / `human_check` / `confidence` / `external_engine_reached` / `request_id` / `environment` を読む。
   `proceed_automatically` は常に `false`、`openmontage_builtin_paid_tools` は常に `forbidden`
 
+## 演出の推薦を受ける：editorial-choice（2026-12-18・MA-29 Gate 10）
+
+`enexus_openmontage_editorial.py` は、OpenMontage が手元で絞った最大3つの演出候補（`id` は手元の ID、`kind` は固定の種類）とショットの条件を受け、
+候補を `option_a`〜`option_c` の slot に置いて `editorial-choice` を呼ぶ。Gateway へ送るのは条件と候補の種類だけで、手元 ID・ファイル名・パスは送らない。
+戻った slot を同じ候補集合の手元 ID へ戻し（`candidate_id`）、集合の指紋 `candidate_set_sha256` を添える。渡していない slot・`review`・確信が低い判定・取得できない判定は `action: human-review`。
+どの結果も編集・公開・ネットワーク・支出の許可ではない（`grants: none`）。
+
+```text
+python enexus_openmontage_editorial.py < shot.json   # shot = {shot_role, viewer_effect, source_quality, readability, rights, candidate_credit_state, candidates:[{id, kind}]}
+```
+
 ## 守ること
 
 - **どの結果（tier=auto・route=en-generate-hub を含む）も承認ではない。** 有料生成は /en-generate の MA-17 Human-only 承認だけが許可する
