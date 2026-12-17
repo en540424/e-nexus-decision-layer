@@ -139,7 +139,9 @@ test('Jev question: only selection is asked (choice with criteria for all six va
 });
 
 test('Jev input notes: every input enum value has a fixed English description; only the supplied values ride along as input_notes', () => {
-  const STEERING = [/answer true/i, /answer false/i, /always choose/i, /you must choose/i, /always say/i, /\bprefer\b/i];
+  // 誘導の文言と、承認・許可を主張する文言（「承認しない」と書くのはよい）
+  const STEERING = [/answer true/i, /answer false/i, /always choose/i, /you must choose/i, /always say/i, /\bprefer\b/i,
+    /\b(has|have|is|are|was|been) (been )?(approved|authori[sz]ed|permitted)\b/i, /go ahead/i, /\bapproved\b/i];
   const texts = [];
   for (const [name, prop] of Object.entries(INPUT.properties)) {
     if (!Array.isArray(prop.enum)) continue;
@@ -152,6 +154,9 @@ test('Jev input notes: every input enum value has a fixed English description; o
     assert.deepEqual(Object.keys(prop['x-enum-descriptions']).sort(), prop.enum.filter((v) => v !== null).sort(), `${name}: no stray descriptions`);
   }
   for (const t of texts) for (const re of STEERING) assert.ok(!re.test(t), `steering phrase ${re} in: ${t.slice(0, 60)}`);
+  // 3つの slot は同じ種類の一覧なので、説明も同じでなければならない（どの slot に置いたかで意味が変わらない）
+  assert.deepEqual(INPUT.properties.option_b['x-enum-descriptions'], INPUT.properties.option_a['x-enum-descriptions']);
+  assert.deepEqual(INPUT.properties.option_c['x-enum-descriptions'], INPUT.properties.option_a['x-enum-descriptions']);
   const input = baseInput();
   const { request } = buildJevRequest({ decisionType: DT_ID, input, inputSchema: INPUT, outcomeSchema: OUTCOME, candidates: [] });
   const expected = Object.fromEntries(Object.entries(input).filter(([, v]) => typeof v === 'string').map(([k, v]) => [k, INPUT.properties[k]['x-enum-descriptions'][v]]));

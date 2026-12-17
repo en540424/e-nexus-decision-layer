@@ -103,7 +103,7 @@
           ],
           "x-enum-descriptions": {
             "local-only": "Every supplied option can be produced with tools and assets already on hand; using any of them spends no service credits.",
-            "existing-pool-quoted": "At least one option would use credits of an already-contracted service, and its cost has been quoted within that existing credit pool.",
+            "existing-pool-quoted": "Any option that would use credits of an already-contracted service has had its cost quoted within that existing credit pool; other options may need no credits.",
             "unconfirmed": "The credit cost of an option, or which credit pool it would be charged to, has not been confirmed.",
             "outside-limit": "An option would exceed the credit limit set for this work."
           }
