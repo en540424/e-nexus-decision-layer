@@ -6,6 +6,7 @@
     "paid-generation-gate": "human-required",
     "content-publish-gate": "human-required",
     "channel-selection": "human-required",
-    "model-route": "human-required"
+    "model-route": "human-required",
+    "editorial-choice": "human-required"
   }
 }

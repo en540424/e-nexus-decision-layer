@@ -1,0 +1,179 @@
+/**
+ * editorial-choice（2026-12-18・OpenMontage MA-29 Gate 10）。
+ * 手元で絞った最大3つの演出から、ショットに使うものを型付きで推薦する型。推薦は編集・公開・ネットワーク・支出の許可ではない。
+ * 登録・閉じた input・Rules First・Jev の質問の形（注入した fake provider。実ネットワークは使わない）・Jev が使えないときの human を確かめる。
+ * 候補 ID への写像と「渡していない slot を選んでいないか」の照合は OpenMontage 側の責務で、ここでは検査しない。
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readJson, loadDecisionType } from '../src/schemas/loader.mjs';
+import { validate } from '../src/schemas/validate.mjs';
+import { evaluateRules, createRulesAdapter } from '../src/adapters/rules/rules-adapter.mjs';
+import { createJevAdapter, buildJevRequest } from '../src/adapters/jev/jev-adapter.mjs';
+import { toDirectRequest } from '../src/adapters/jev/jev-direct-provider.mjs';
+import { createHumanAdapter } from '../src/adapters/human/human-adapter.mjs';
+import { createMemoryMeter } from '../src/usage/metering.mjs';
+import { createDecisionLayer } from '../src/index.mjs';
+import { createDecisionLayerEngine } from '../src/gateway/engine.mjs';
+import { createGateway } from '../src/gateway/gateway.mjs';
+
+const DT_ID = 'editorial-choice';
+const DT = loadDecisionType(DT_ID);
+const INPUT = DT.schema.properties.input;
+const OUTCOME = DT.schema.properties.outcome;
+const RULES = readJson('policies/routing/rules/editorial-choice.json').rules;
+const SAFETY = readJson('policies/safety/human-only.json');
+const SELECTIONS = ['none', 'option_a', 'option_b', 'option_c', 'replace_source', 'review'];
+
+/** どのルールにも当たらない普通のショット（元素材は使える・読みやすさは守られている・権利確認済み・手元だけ）→ Jev へ */
+function baseInput(extra = {}) {
+  return {
+    shot_role: 'proof', viewer_effect: 'clarity', source_quality: 'viable', readability: 'protected',
+    rights: 'checked', candidate_credit_state: 'local-only', option_count: 2,
+    option_a: 'readable-type-proof', option_b: 'transition-preview', option_c: null, ...extra,
+  };
+}
+
+const req = (input, over = {}) => ({ contract_version: '1', decision_type: DT_ID, application_id: 'openmontage', project_id: 'openmontage', input, ...over });
+
+function fakeProvider(answer, { seen = [] } = {}) {
+  return {
+    id: 'fake',
+    available: () => ({ ok: true }),
+    async send({ request }) {
+      seen.push(request);
+      return { model: 'fake-jev', answers: { selection: { type: 'choice', ...answer } }, usage: { input_tokens: 300, output_tokens: 8 } };
+    },
+  };
+}
+
+function productionEngine(provider) {
+  return createDecisionLayerEngine({
+    env: {}, mode: 'production', meter: createMemoryMeter(),
+    adapters: [createRulesAdapter(), createJevAdapter({ env: { EDL_ALLOW_NETWORK: 'true' }, provider }), createHumanAdapter()],
+  });
+}
+
+function countingProvider() {
+  const calls = { n: 0 };
+  return { calls, provider: { id: 'count', available: () => ({ ok: true }), async send() { calls.n += 1; throw new Error('must not be called'); } } };
+}
+
+// ---------------------------------------------------------------- registry / schema
+
+test('editorial-choice is registered for openmontage with closed input/outcome, a human-required failure policy and no approval keys', () => {
+  const idx = readJson('schemas/common/decision-types.json');
+  assert.ok(idx.decision_types[DT_ID]);
+  assert.ok(!idx.reserved_decision_types[DT_ID]);
+  assert.equal(DT.domain, 'openmontage');
+  assert.equal(INPUT.additionalProperties, false, 'no file names, paths, footage or personal data can ride along');
+  assert.equal(OUTCOME.additionalProperties, false);
+  assert.deepEqual(OUTCOME.properties.selection.enum, SELECTIONS);
+  assert.equal(readJson('policies/gateway/failure-policy.json').overrides[DT_ID], 'human-required');
+  for (const key of SAFETY.forbidden_outcome_keys) assert.ok(!(key in OUTCOME.properties), key);
+  assert.ok(!SAFETY.human_only_decision_types.includes(DT_ID), 'a recommendation, not a Human-only approval type');
+});
+
+test('input: closed, typed slots only; option_count must match the filled slots', () => {
+  for (const ok of [baseInput(), baseInput({ option_count: 0, option_a: null, option_b: null }),
+    baseInput({ option_count: 3, option_c: 'atmosphere-preview' })]) {
+    assert.deepEqual(validate(INPUT, ok), [], JSON.stringify(ok));
+  }
+  const bad = [
+    baseInput({ path: 'C:/secret.mov' }),
+    baseInput({ option_count: 1 }),
+    baseInput({ option_count: 3 }),
+    baseInput({ option_a: { note: 'untyped metadata' } }),
+    baseInput({ option_a: 'Flash_A.mov' }),
+    baseInput({ rights: 'probably-fine' }),
+    (({ rights, ...rest }) => rest)(baseInput()),
+  ];
+  for (const b of bad) assert.ok(validate(INPUT, b).length > 0, JSON.stringify(b));
+});
+
+// ---------------------------------------------------------------- Rules First
+
+test('rules table: every rule outcome passes the outcome schema; review always means human_review_required', () => {
+  for (const rule of RULES) {
+    assert.deepEqual(validate(OUTCOME, rule.outcome), [], rule.id);
+    if (rule.outcome.selection === 'review') assert.equal(rule.outcome.human_review_required, true, rule.id);
+    assert.ok(!['option_a', 'option_b', 'option_c'].includes(rule.outcome.selection), `${rule.id}: rules never pick a treatment`);
+  }
+});
+
+test('rules: rights, credits, readability and source quality decide deterministically; an ordinary shot reaches Jev', () => {
+  const cases = [
+    [{ rights: 'restricted' }, 'review'],
+    [{ rights: 'unknown' }, 'review'],
+    [{ candidate_credit_state: 'outside-limit' }, 'review'],
+    [{ candidate_credit_state: 'unconfirmed' }, 'review'],
+    [{ readability: 'uncertain' }, 'review'],
+    [{ source_quality: 'replace' }, 'replace_source'],
+    [{ source_quality: 'uncertain' }, 'review'],
+    [{ readability: 'keep-source-clear' }, 'none'],
+    [{ option_count: 0, option_a: null, option_b: null }, 'none'],
+    // 順序：権利の問題は元素材の差し替えより先に止める
+    [{ rights: 'restricted', source_quality: 'replace' }, 'review'],
+    [{}, null],
+  ];
+  for (const [extra, expected] of cases) {
+    assert.equal(evaluateRules(RULES, baseInput(extra))?.outcome.selection ?? null, expected, JSON.stringify(extra));
+  }
+});
+
+// ---------------------------------------------------------------- Jev
+
+test('Jev question: only selection is asked (choice with criteria for all six values); human_review_required is derived', () => {
+  const { request, fieldPlans } = buildJevRequest({ decisionType: DT_ID, input: baseInput(), inputSchema: INPUT, outcomeSchema: OUTCOME, candidates: [] });
+  assert.deepEqual(Object.keys(request.questions), ['selection']);
+  assert.equal(request.questions.selection.type, 'choice');
+  assert.deepEqual(Object.keys(request.questions.selection.criteria), SELECTIONS);
+  assert.equal(fieldPlans.human_review_required.kind, 'derived');
+  const direct = toDirectRequest(request).questions.selection;
+  for (const [value, text] of Object.entries(direct.criteria)) assert.ok(typeof text === 'string' && text.length > 0, value);
+});
+
+test('Jev picks a supplied option: outcome carries the slot only, no review; Jev saw exactly the closed input', async () => {
+  const seen = [];
+  const r = await productionEngine(fakeProvider({ choice: 'option_a', confidence: 0.92 }, { seen })).decide(req(baseInput()));
+  assert.equal(r.resolved_by, 'jev');
+  assert.deepEqual(r.outcome, { selection: 'option_a', human_review_required: false });
+  assert.equal(seen.length, 1);
+  assert.deepEqual(seen[0].state.input, baseInput());
+});
+
+test('Jev answers review → human_review_required is derived true and the tier is human', async () => {
+  const r = await productionEngine(fakeProvider({ choice: 'review', confidence: 0.95 })).decide(req(baseInput()));
+  assert.equal(r.outcome.selection, 'review');
+  assert.equal(r.outcome.human_review_required, true);
+  assert.equal(r.tier, 'human');
+});
+
+test('no key / network gate off: rules miss → Jev not sent → mock-jev unsupported → human escalation', async () => {
+  const meter = createMemoryMeter();
+  const r = await createDecisionLayer({ env: {}, meter }).decide(req(baseInput()));
+  assert.equal(r.resolved_by, 'human');
+  assert.equal(r.tier, 'human');
+  const byAdapter = Object.fromEntries(r.fallback.trace.map((t) => [t.adapter, t]));
+  assert.equal(byAdapter.rules.reason, 'NO_RULE_MATCHED');
+  assert.match(byAdapter.jev.reason, /KEY_MISSING|NETWORK_DISABLED/);
+  assert.equal(byAdapter.jev.networked, false);
+  assert.ok(!('mock-jev' in byAdapter), 'no heuristic picks an editorial treatment');
+});
+
+// ---------------------------------------------------------------- Gateway
+
+test('via Gateway: rule hits never call Jev; unknown fields are rejected before any adapter', async () => {
+  const { calls, provider } = countingProvider();
+  const gw = createGateway({ engine: productionEngine(provider), env: {} });
+  const held = await gw.decide(req(baseInput({ rights: 'unknown' })), { via: 'sdk' });
+  assert.equal(held.ok, true, JSON.stringify(held.error));
+  assert.equal(held.decision.resolved_by, 'rules');
+  assert.equal(held.decision.outcome.selection, 'review');
+  assert.equal(held.decision.tier, 'human');
+  const keep = await gw.decide(req(baseInput({ readability: 'keep-source-clear' })), { via: 'cli' });
+  assert.equal(keep.decision.outcome.selection, 'none');
+  const leak = await gw.decide(req(baseInput({ source_path: 'C:/Users/someone/purchased/Flash_A.mov' })), { via: 'sdk' });
+  assert.equal(leak.ok, false);
+  assert.equal(calls.n, 0);
+});

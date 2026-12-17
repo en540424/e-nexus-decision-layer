@@ -1,5 +1,5 @@
 {
-  "$comment": "decision_type の索引。schema は input / outcome の型、candidates は Registry から Adapter へ渡す候補の種類。実装済みは paid-generation-gate（PoC）・content-publish-gate（MA-31 G3・2026-09-23）・channel-selection（MA-31 G3後半・2026-09-23）・automation-safety-gate／customer-reply-gate／lead-triage（MA-31 予約→2026-09-29 実働化・FB-04）・executor-route（rules-reference・2026-10-02 Vault MA-32-5：Executor 選定の参考値）・model-route（rules-reference：Advisor正本§2-2の条件をrules化した参考値。Claude Code本体のModel選定の正は settings.json／Advisor正本で、この判定は採否を決めない。2026-09-29 status を schema-only から訂正）。status 語彙：poc／gate／rules-reference／schema-only（schema だけで rules 無し＝probabilistic Adapter → human）。engine は status を読まない（gateway types の表示用）。final_action: human-only は「後続の実行（公開等）は常に Human で、この判定は承認ではない」ことの宣言（engine は読まない。docs / tests 用）。他は型定義（将来展開の受け皿）で、Rules ファイルが無ければ probabilistic Adapter → human へ流れる。 reserved_decision_types は「将来ユースケースとして名前だけ予約」した decision_type。schema が無いため decide() では UNKNOWN_DECISION_TYPE になる（実装時に decision_types へ移し schema を作る）。",
+  "$comment": "decision_type の索引。schema は input / outcome の型、candidates は Registry から Adapter へ渡す候補の種類。実装済みは paid-generation-gate（PoC）・content-publish-gate（MA-31 G3・2026-09-23）・channel-selection（MA-31 G3後半・2026-09-23）・automation-safety-gate／customer-reply-gate／lead-triage（MA-31 予約→2026-09-29 実働化・FB-04）・executor-route（rules-reference・2026-10-02 Vault MA-32-5：Executor 選定の参考値）・editorial-choice（gate・2026-12-18 OpenMontage MA-29 Gate 10：演出の推薦。編集・公開・支出の許可ではない）・model-route（rules-reference：Advisor正本§2-2の条件をrules化した参考値。Claude Code本体のModel選定の正は settings.json／Advisor正本で、この判定は採否を決めない。2026-09-29 status を schema-only から訂正）。status 語彙：poc／gate／rules-reference／schema-only（schema だけで rules 無し＝probabilistic Adapter → human）。engine は status を読まない（gateway types の表示用）。final_action: human-only は「後続の実行（公開等）は常に Human で、この判定は承認ではない」ことの宣言（engine は読まない。docs / tests 用）。他は型定義（将来展開の受け皿）で、Rules ファイルが無ければ probabilistic Adapter → human へ流れる。 reserved_decision_types は「将来ユースケースとして名前だけ予約」した decision_type。schema が無いため decide() では UNKNOWN_DECISION_TYPE になる（実装時に decision_types へ移し schema を作る）。",
   "decision_types": {
     "paid-generation-gate": {
       "domain": "openmontage",
@@ -105,6 +105,13 @@
       "status": "rules-reference",
       "candidates": null,
       "description": "AI Infrastructure Watcher の変化の仕分け（Vault MA-33-3。2026-10-01 名前予約→2026-10-02 実装）。Watcher（e-nexus-knowledge-layer/watcher）が検出した外部 AI／開発基盤の変化 1 件を、Knowledge / Relationship Layer の impact の事実と変化の種類から record_only／proposal_candidate／human_attention へ型付きで仕分ける参考値。rules は catch-all まで決定的に答える（Jev へ流さない）。価値判定（置換・追加・コスト・性能・保守性・PoC）は行わず value_assessed=false。承認・切替・deploy・契約・課金は返せない（forbidden keys。Watcher は発見→比較→影響分析→提案まで）"
+    },
+    "editorial-choice": {
+      "domain": "openmontage",
+      "schema": "schemas/openmontage/editorial-choice.schema.json",
+      "status": "gate",
+      "candidates": null,
+      "description": "OpenMontage MA-29 Gate 10（2026-12-18）。手元で絞った最大3つの演出（効果・制作方法）からショットに使うものを型付きで推薦する（selection：none / option_a / option_b / option_c / replace_source / review）。Rules First（権利・クレジット・読みやすさ・元素材の品質）→ Jev。推薦は編集の採否の提案で、支出・素材の送信・公開は既存の個別ゲートを通る。候補 ID への写像と slot の照合は OpenMontage 側。"
     }
   },
   "reserved_decision_types": {

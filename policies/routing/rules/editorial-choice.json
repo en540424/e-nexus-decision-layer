@@ -1,0 +1,87 @@
+{
+  "$comment": "editorial-choice の Rules First（2026-12-18）。権利が不明・制限、クレジットが未確認・上限外、読みやすさが不明、元素材の品質が不明は review（Human）。元素材が弱ければ replace_source、元素材を見せるべきか候補が無ければ none。どれにも当たらなければ Jev へ（Jev が使えなければ human）。",
+  "rules": [
+    {
+      "id": "hold-unclear-rights",
+      "when": {
+        "rights": {
+          "in": [
+            "unknown",
+            "restricted"
+          ]
+        }
+      },
+      "outcome": {
+        "selection": "review",
+        "human_review_required": true
+      }
+    },
+    {
+      "id": "hold-unconfirmed-credits",
+      "when": {
+        "candidate_credit_state": {
+          "in": [
+            "unconfirmed",
+            "outside-limit"
+          ]
+        }
+      },
+      "outcome": {
+        "selection": "review",
+        "human_review_required": true
+      }
+    },
+    {
+      "id": "hold-uncertain-visibility",
+      "when": {
+        "readability": "uncertain"
+      },
+      "outcome": {
+        "selection": "review",
+        "human_review_required": true
+      }
+    },
+    {
+      "id": "replace-weak-source",
+      "when": {
+        "source_quality": "replace"
+      },
+      "outcome": {
+        "selection": "replace_source",
+        "human_review_required": false
+      }
+    },
+    {
+      "id": "hold-uncertain-source-quality",
+      "when": {
+        "source_quality": "uncertain"
+      },
+      "outcome": {
+        "selection": "review",
+        "human_review_required": true
+      }
+    },
+    {
+      "id": "retain-readable-proof",
+      "when": {
+        "source_quality": "viable",
+        "readability": "keep-source-clear"
+      },
+      "outcome": {
+        "selection": "none",
+        "human_review_required": false
+      }
+    },
+    {
+      "id": "retain-source-with-no-candidate",
+      "when": {
+        "source_quality": "viable",
+        "option_count": 0
+      },
+      "outcome": {
+        "selection": "none",
+        "human_review_required": false
+      }
+    }
+  ]
+}

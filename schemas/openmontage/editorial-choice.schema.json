@@ -1,0 +1,238 @@
+{
+  "$id": "edl/openmontage/editorial-choice",
+  "title": "OpenMontageEditorialChoice",
+  "description": "2026-12-18 OpenMontage MA-29 Gate 10。手元で絞った最大3つの演出（効果・制作方法）の中から、そのショットに使うものを型付きで推薦する。input は抽象化した条件と候補の種類だけで、購入ファイル名・映像・保存パス・個人データは入れない（closed）。outcome の selection は固定 enum（none / option_a〜c / replace_source / review）で、候補 ID への写像と「渡していない slot を選んでいないか」の照合は OpenMontage 側が行う。推薦は編集・公開・ネットワーク・支出の許可ではない。outcome 配下の description / x-enum-descriptions は Jev へ送る判断基準（英語）。",
+  "type": "object",
+  "properties": {
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "shot_role",
+        "viewer_effect",
+        "source_quality",
+        "readability",
+        "rights",
+        "candidate_credit_state",
+        "option_count",
+        "option_a",
+        "option_b",
+        "option_c"
+      ],
+      "properties": {
+        "shot_role": {
+          "type": "string",
+          "enum": [
+            "hook",
+            "proof",
+            "reveal",
+            "transition",
+            "brand"
+          ]
+        },
+        "viewer_effect": {
+          "type": "string",
+          "enum": [
+            "joy",
+            "trust",
+            "clarity",
+            "anticipation",
+            "calm"
+          ]
+        },
+        "source_quality": {
+          "type": "string",
+          "enum": [
+            "viable",
+            "replace",
+            "uncertain"
+          ]
+        },
+        "readability": {
+          "type": "string",
+          "enum": [
+            "protected",
+            "keep-source-clear",
+            "uncertain"
+          ]
+        },
+        "rights": {
+          "type": "string",
+          "enum": [
+            "checked",
+            "unknown",
+            "restricted"
+          ]
+        },
+        "candidate_credit_state": {
+          "type": "string",
+          "enum": [
+            "local-only",
+            "existing-pool-quoted",
+            "unconfirmed",
+            "outside-limit"
+          ]
+        },
+        "option_count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "option_a": {
+          "enum": [
+            null,
+            "recorded-proof",
+            "readable-type-proof",
+            "information-motion-proof",
+            "local-3d-proof",
+            "transition-preview",
+            "atmosphere-preview",
+            "contracted-generation-proposal"
+          ]
+        },
+        "option_b": {
+          "enum": [
+            null,
+            "recorded-proof",
+            "readable-type-proof",
+            "information-motion-proof",
+            "local-3d-proof",
+            "transition-preview",
+            "atmosphere-preview",
+            "contracted-generation-proposal"
+          ]
+        },
+        "option_c": {
+          "enum": [
+            null,
+            "recorded-proof",
+            "readable-type-proof",
+            "information-motion-proof",
+            "local-3d-proof",
+            "transition-preview",
+            "atmosphere-preview",
+            "contracted-generation-proposal"
+          ]
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "option_count": {
+              "const": 0
+            },
+            "option_a": {
+              "type": "null"
+            },
+            "option_b": {
+              "type": "null"
+            },
+            "option_c": {
+              "type": "null"
+            }
+          }
+        },
+        {
+          "properties": {
+            "option_count": {
+              "const": 1
+            },
+            "option_a": {
+              "type": "string"
+            },
+            "option_b": {
+              "type": "null"
+            },
+            "option_c": {
+              "type": "null"
+            }
+          }
+        },
+        {
+          "properties": {
+            "option_count": {
+              "const": 2
+            },
+            "option_a": {
+              "type": "string"
+            },
+            "option_b": {
+              "type": "string"
+            },
+            "option_c": {
+              "type": "null"
+            }
+          }
+        },
+        {
+          "properties": {
+            "option_count": {
+              "const": 3
+            },
+            "option_a": {
+              "type": "string"
+            },
+            "option_b": {
+              "type": "string"
+            },
+            "option_c": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    "outcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "selection",
+        "human_review_required"
+      ],
+      "description": "Choose the most useful existing shot treatment, or recommend retaining/replacing the source. Recommendations do not grant editing, publishing, network, or spend permissions. Consider only the supplied slots. Unknown or conflicting evidence calls for review.",
+      "x-outcome-invariants": [
+        {
+          "id": "review-requires-human",
+          "if": {
+            "selection": "review"
+          },
+          "then": {
+            "human_review_required": true
+          }
+        }
+      ],
+      "properties": {
+        "selection": {
+          "type": "string",
+          "enum": [
+            "none",
+            "option_a",
+            "option_b",
+            "option_c",
+            "replace_source",
+            "review"
+          ],
+          "description": "Select an existing supplied option if it supports the shot and intended viewer effect. Keep viable source clear when no treatment improves it. Prefer demonstrated output when options are comparable. Do not choose absent slots.",
+          "x-enum-descriptions": {
+            "none": "Keep the viable source unembellished",
+            "option_a": "Select the first supplied option",
+            "option_b": "Select the second supplied option",
+            "option_c": "Select the third supplied option",
+            "replace_source": "The source cannot carry the shot even with treatment",
+            "review": "Evidence, rights, credit state, or suitability is uncertain"
+          }
+        },
+        "human_review_required": {
+          "type": "boolean",
+          "x-jev-derive": {
+            "from": "selection",
+            "map": {
+              "review": true
+            },
+            "default": false
+          }
+        }
+      }
+    }
+  }
+}
