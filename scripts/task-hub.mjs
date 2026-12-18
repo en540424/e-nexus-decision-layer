@@ -23,6 +23,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { approve, confirmCodeOf, dismiss, reject } from './lib/task-hub/approval.mjs';
+import { escapeHidden, fullParams, sortKeys } from './lib/task-hub/approval-card.mjs';
 import { keepEvent, keepMail } from './lib/task-hub/digest.mjs';
 import { HANDLERS } from './lib/task-hub/handlers.mjs';
 import { businessServices } from './lib/task-hub/business-services.mjs';
@@ -104,19 +105,8 @@ export function brief(v, depth = 0) {
   if (v && typeof v === 'object') return depth > 4 ? '{…}' : Object.fromEntries(Object.entries(v).map(([k, x]) => [k, brief(x, depth + 1)]));
   return v;
 }
-/** キーの順を固定した複製（確認コードの対象と同じ並びで全文を見せる） */
-export function sortKeys(v) {
-  if (Array.isArray(v)) return v.map(sortKeys);
-  if (v && typeof v === 'object') return Object.fromEntries(Object.keys(v).sort().map((k) => [k, sortKeys(v[k])]));
-  return v;
-}
-// 見えない・紛らわしい文字：制御・書式（bidi・零幅）・未割り当て・私用・サロゲート・行／段落区切り・空白類（U+0020 と構造の改行は除く）・既定で無視される文字・点字の空白
-const HIDDEN = /(?![ \n])[\p{Cc}\p{Cf}\p{Cn}\p{Co}\p{Cs}\p{Zl}\p{Zp}\p{Zs}\p{Default_Ignorable_Code_Point}\u2800]/gu;
-const units = (ch) => [...ch].map((c) => c.codePointAt(0)).flatMap((cp) => (cp > 0xffff ? [0xd800 + ((cp - 0x10000) >> 10), 0xdc00 + ((cp - 0x10000) & 0x3ff)] : [cp]));
-/** JSON 文字列の見えない文字を \uXXXX にして、画面に隠れる物を残さない */
-export const escapeHidden = (text) => text.replace(HIDDEN, (ch) => units(ch).map((u) => `\\u${u.toString(16).padStart(4, '0')}`).join(''));
-/** 承認の対象（params）の全文。キー順固定・見えない文字は escape 済み */
-export const fullParams = (t) => escapeHidden(JSON.stringify(sortKeys(t.params), null, 2));
+// sortKeys・escapeHidden・fullParams は approval-card.mjs が正本（2026-12-18・確認カードと同じ表示）
+export { escapeHidden, fullParams, sortKeys };
 
 export const showView = (t) => ({
   task_id: t.task_id, state: t.state, class: t.class, handler: t.handler, source: t.source, channel: t.channel, business: t.business, intent: t.intent,

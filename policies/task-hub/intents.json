@@ -71,13 +71,23 @@
       "note": "短いメモ（500 字まで）を business のローカルのメモに追記する。case_ref（任意・2026-11-13）は予定の case_ref と同じ値で、朝のまとめが予定とメモを結ぶ。2026-11-24：kind \"dictation\"＝現場の口述（原文・現場名・日付・入力の経路）を口述の記録へ（カルテの入力・APP 側の dictation-input-v1 へ書き出す・Mac は構造化しない）"
     },
     "hermes.task": {
+      "card": {"what": "Hermes（Mac mini の常駐 Agent）に、この依頼文の仕事を 1 件させる", "where": "Mac mini・Hermes（sandbox の中・hermes ユーザー）", "changes": "Anthropic API を少額使う（Haiku・1 件 数円〜数十円）。結果は Task Hub の記録と Duet へ返るだけ。メール送信・削除・deploy・Secret はできない"},
       "class": "human_required", "handler": "hermes.task", "timeout_ms": 10000,
-      "flags": { "work_center": "operations", "execution_mode": "interactive", "environment": "dev", "touches_secrets": false, "paid_api": false, "external_send": false, "production_change": false, "irreversible": false },
+      "flags": { "work_center": "operations", "execution_mode": "interactive", "environment": "dev", "touches_secrets": false, "paid_api": true, "external_send": false, "production_change": false, "irreversible": false },
       "params_schema": { "type": "object", "required": ["title", "body"], "additionalProperties": false, "properties": { "title": { "type": "string", "minLength": 1, "maxLength": 120 }, "body": { "type": "string", "minLength": 1, "maxLength": 2000 }, "kind": { "type": "string", "enum": ["ops_review"] } } },
       "usage": "params: {\"title\":\"<1-120 chars>\",\"body\":\"<1-2000 chars>\",\"kind\":\"<optional: ops_review = Hermes reviews Task Hub states, failures and waiting items>\"}. No other keys. It runs only after a human approves it on the Mac.",
       "note": "休眠中。承認済みの依頼を、設定された Hermes の inbox に既にあるフォルダへ書くだけ（フォルダは作らない）。無ければ hermes_inbox_not_connected で終わる"
     },
+    "claude.session.start": {
+      "card": {"what":"Mac mini の Claude Code で新しいセッションを始め、依頼文の作業をさせる","where":"Mac mini・Claude Code（~/e-nexus-runtime・Remote Control で claude.ai/code と Duet に出る）","changes":"Claude Code が作業を始める。道具を使うたびに claude.ai／Duet の画面で許可を聞く（permission mode default）。Max の定額の枠を使う（従量課金なし）"},
+      "class": "human_required", "handler": "claude.session.start", "timeout_ms": 30000,
+      "flags": { "work_center": "operations", "execution_mode": "interactive", "environment": "dev", "touches_secrets": false, "paid_api": false, "external_send": false, "production_change": false, "irreversible": false },
+      "params_schema": { "type": "object", "required": ["prompt"], "additionalProperties": false, "properties": { "prompt": { "type": "string", "minLength": 1, "maxLength": 2000 }, "name": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9 ._-]{0,59}$" }, "folder": { "type": "string", "enum": ["e-nexus-runtime", "e-nexus-decision-layer"] } } },
+      "usage": "params: {\"prompt\":\"<1-2000 chars: what Claude Code should do>\",\"name\":\"<optional name 1-60 chars, starts with a letter or digit>\",\"folder\":\"<optional: e-nexus-runtime (default) | e-nexus-decision-layer>\"}. No other keys. It runs only after the human approves it.",
+      "note": "2026-12-18 Human 決定（Duet から Mac mini の Claude Code を使う）。承認の後、Mac mini の Claude Code の新しいセッションを background で始める（Remote Control つき＝claude.ai/code と Duet に出る）。権限は default（道具ごとに Human が画面で許可）。Human-only（deploy・SSH・Secret・課金・本番DB・force push）は Claude Code の側の規則のまま"
+    },
     "dropbox.pdf.fetch": {
+      "card": {"what": "Dropbox の PDF を 1 つ Mac の手元へ写す", "where": "Mac mini・Task Hub（Dropbox は読むだけ）", "changes": "Mac の手元に写しが 1 つ増える。Dropbox の原本・共有・送信は変わらない"},
       "class": "human_required", "handler": "dropbox.pdf.fetch", "timeout_ms": 60000,
       "flags": { "work_center": "operations", "execution_mode": "interactive", "environment": "dev", "touches_secrets": false, "paid_api": false, "external_send": false, "production_change": false, "irreversible": false },
       "params_schema": { "type": "object", "required": ["path", "rev"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 5, "maxLength": 1024, "pattern": "^/" }, "rev": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9]+$" } } },
@@ -180,12 +190,14 @@
       "note": "2026-12-07：Vault の最近の更新（commit の件名・日時・読める範囲の file）。対象外の話題の件名は出さず件数だけ"
     },
     "estimate.ai.create": {
+      "card": {"what": "見積書の AI 作業版に AI の tab を足す", "where": "Mac mini・Task Hub（Google Drive の AI 作業版）", "changes": "AI 作業版のファイルに AI_ の tab が増える。原本と Human の tab は 1 byte も変えない"},
       "class": "human_required", "handler": "estimate.ai.create", "timeout_ms": 60000, "max_params_bytes": 14000,
       "flags": { "work_center": "operations", "execution_mode": "interactive", "environment": "dev", "touches_secrets": false, "paid_api": false, "external_send": false, "production_change": false, "irreversible": false },
       "params_schema": { "type": "object", "required": ["original_path", "sheet_name", "title", "rows"], "additionalProperties": false, "properties": { "original_path": { "type": "string", "minLength": 2, "maxLength": 1024, "pattern": "^/" }, "sheet_name": { "type": "string", "minLength": 4, "maxLength": 31, "pattern": "^AI_" }, "title": { "type": "string", "minLength": 1, "maxLength": 120 }, "rows": { "type": "array", "maxItems": 300, "items": { "type": "object", "required": ["item", "qty", "price"], "additionalProperties": false, "properties": { "item": { "type": "string", "minLength": 1, "maxLength": 200 }, "spec": { "type": "string", "maxLength": 200 }, "qty": { "type": "number" }, "unit": { "type": "string", "maxLength": 20 }, "price": { "type": "number" }, "note": { "type": "string", "maxLength": 200 } } } } } },
       "note": "見積書の AI 作業版に AI の tab を足す（原本は読むだけ・L2＝毎回 Human の承認）。Human の tab と他の部品は 1 byte も変えない（保存の前に確かめる）"
     },
     "estimate.ai.edit": {
+      "card": {"what": "見積書の AI 作業版の AI の tab を作り直す", "where": "Mac mini・Task Hub（Google Drive の AI 作業版）", "changes": "AI が前に作った AI_ の tab だけが置き換わる。原本と Human の tab は変えない"},
       "class": "human_required", "handler": "estimate.ai.edit", "timeout_ms": 60000, "max_params_bytes": 14000,
       "flags": { "work_center": "operations", "execution_mode": "interactive", "environment": "dev", "touches_secrets": false, "paid_api": false, "external_send": false, "production_change": false, "irreversible": false },
       "params_schema": { "type": "object", "required": ["working_name", "sheet_name", "title", "rows"], "additionalProperties": false, "properties": { "working_name": { "type": "string", "minLength": 1, "maxLength": 120 }, "sheet_name": { "type": "string", "minLength": 4, "maxLength": 31, "pattern": "^AI_" }, "title": { "type": "string", "minLength": 1, "maxLength": 120 }, "rows": { "type": "array", "maxItems": 300, "items": { "type": "object", "required": ["item", "qty", "price"], "additionalProperties": false, "properties": { "item": { "type": "string", "minLength": 1, "maxLength": 200 }, "spec": { "type": "string", "maxLength": 200 }, "qty": { "type": "number" }, "unit": { "type": "string", "maxLength": 20 }, "price": { "type": "number" }, "note": { "type": "string", "maxLength": 200 } } } } } },

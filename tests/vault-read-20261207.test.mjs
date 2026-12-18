@@ -196,7 +196,7 @@ test('状態の写し：出せる intent と Mac での扱い（自動／承認�
     const caps = Object.fromEntries(body.capabilities.map((c) => [c.intent, c.runs]));
     assert.equal(caps['status.query'], 'automatically');
     assert.equal(caps['vault.search'], 'automatically');
-    assert.equal(caps['hermes.task'], 'after_human_approval_on_the_mac');
+    assert.equal(caps['hermes.task'], 'after_human_approval');
     assert.ok(body.capabilities.find((c) => c.intent === 'vault.search').usage);
     assert.equal(body.vault.ref, 'origin/master');
     assert.equal(body.vault.fetch, 'skipped', 'attemptFile が無い（dry-run 等）時は fetch しない');

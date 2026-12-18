@@ -7,6 +7,7 @@
  */
 import { lstatSync, mkdirSync, readdirSync, renameSync } from 'node:fs';
 import path from 'node:path';
+import { processCardApproval } from './card-approval.mjs';
 import { contentDigest, parseEnvelope } from './envelope.mjs';
 import { readSmallFile } from './safe-read.mjs';
 import { HUMAN_SOURCE, StoreError } from './store.mjs';
@@ -60,6 +61,10 @@ export async function ingestRecord(raw, { keyFor, now = Date.now(), store, polic
   }
   let result;
   try {
+    if (record.kind === 'approval') {
+      // 承認の封（Duet の確認カード）：task にはしない。card-approval.mjs が config の許可・digest・確認コード・カードの文を見る
+      result = processCardApproval(record, { store, policy, now });
+    } else {
     const parsed = parseEnvelope(record.body);
     if (!parsed.ok) {
       store.audit({ event: 'intake_rejected', code: `envelope_${parsed.code}` }, now);
@@ -68,6 +73,7 @@ export async function ingestRecord(raw, { keyFor, now = Date.now(), store, polic
       result = { ok: false, code: `envelope_${parsed.code}` };
     } else {
       result = await admit({ source: record.source, channel: record.channel, envelope: parsed.envelope, store, policy, now });
+    }
     }
   } catch (e) {
     // nonce を取った後の失敗（lock_timeout・I/O）：印を外して投げ直す＝inbox に残った file が次の回で取り込まれる（外さないと replay として捨てられ、依頼が消える）
@@ -103,7 +109,13 @@ export async function ingestInbox(dir, { keyFor, now = Date.now(), store, policy
     try { lstatSync(target); target = path.join(dst, `${name}.${now}`); } catch { /* 空き */ }
     renameSync(path.join(dir, name), target);
   };
-  for (const name of readdirSync(dir).filter((f) => /^[A-Za-z0-9_-][A-Za-z0-9._-]*\.json$/.test(f)).sort()) {
+  // 承認の封は通常の封の後に、押した時刻（received_at）の順で（承認 → 却下の順を file 名の nonce の順で入れ替えない・同じ回で出した task にも届く）
+  const all = readdirSync(dir).filter((f) => /^[A-Za-z0-9_-][A-Za-z0-9._-]*\.json$/.test(f)).sort();
+  const approvals = [];
+  const peek = (name) => { try { const r = JSON.parse(readSmallFile(path.join(dir, name), MAX_INBOX_FILE_BYTES)); return r?.kind === 'approval' && Number.isSafeInteger(r.received_at) ? r.received_at : null; } catch { return null; } };
+  const normal = all.filter((name) => { const at = peek(name); if (at === null) return true; approvals.push({ name, at }); return false; });
+  approvals.sort((a, b) => a.at - b.at || a.name.localeCompare(b.name));
+  for (const name of [...normal, ...approvals.map((x) => x.name)]) {
     let res;
     try {
       let text;

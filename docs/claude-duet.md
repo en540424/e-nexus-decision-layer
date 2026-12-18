@@ -183,7 +183,7 @@ Duet → `submit_task` → VPS に預ける → **Mac が 5 分ごとに取り�
 | 物 | 状態 | 根拠 |
 |---|---|---|
 | Vault を読む `vault.search`・`vault.read`・`vault.recent` | Mac の本番で稼働（human-cli で 3 つとも `succeeded`・範囲の外は拒否）。Duet の鍵は **VPS の範囲の更新待ち**（今は VPS が `intent_not_allowed`） | `docs/vault-read.md` |
-| 状態の写しに `capabilities`（出せる intent・Mac での扱い `automatically`／`automatically_if_checks_pass`／`after_human_approval_on_the_mac`・呼び方）と `vault`（Vault の鮮度） | **Duet と同じ connector で読めた**（2026-12-07 00:35Z の写し） | Duet が「全部が提案だけ」と思い込む原因（VPS の説明文）を、Mac の側の写しで直した |
+| 状態の写しに `capabilities`（出せる intent・Mac での扱い `automatically`／`automatically_if_checks_pass`／`after_human_approval`・呼び方）と `vault`（Vault の鮮度） | **Duet と同じ connector で読めた**（2026-12-07 00:35Z の写し） | Duet が「全部が提案だけ」と思い込む原因（VPS の説明文）を、Mac の側の写しで直した |
 | Mac mini 本体の計測（`status.query` の詳細と写しの `runtime.host`：メモリ・圧力・スワップ・SSD・CPU・load・稼働時間・GPU・VM の process の有無とメモリ・計測時刻と古さ） | **同じ connector で読めた**。読むだけの短いコマンドだけ（0.1 秒・4 分以内は使い回す）。VM は process を見るだけ（Parallels の CLI・VM には触らない） | `scripts/lib/host-metrics.mjs`・config `host_metrics.enabled` |
 | VPS の説明文（list_capabilities・submit_task・initialize）を実際の動きに合わせた | **commit 済み・VPS には未反映**（Human の 1 行） | 前の文は「何も自動では実行しない」＝ Mac の auto の intent と食い違っていた |
 
@@ -224,10 +224,13 @@ Duet → `submit_task` → VPS に預ける → **Mac が 5 分ごとに取り�
 | 内部で読める ≠ 外へ返せる | Vault は下限の除外と伏せ字・話題の節の省略（`docs/vault-read.md` §2）、Dropbox は既存の `scope.external`（human-cli 以外へ返す範囲） |
 | その他は既存の 4 段階（auto／ai_check／human_required／forbidden） | 作り直していない（台帳と config の拡張だけ） |
 | 削除は禁止（AI 作業領域にも） | **intent の名前のどの区切りにも削除の語（delete・remove・trash・purge・wipe・erase・destroy・unlink 等）があれば台帳・config に関係なく forbidden**（`policy.mjs` の `DELETE_INTENT_RE`）。`mail.delete`・`calendar.event.delete` は human_required から forbidden へ（承認もできない）。Dropbox の client には元から削除・移動が無い |
-| 受付と処理完了を区別 | 写しの capabilities に「automatically／after_human_approval_on_the_mac」、`hermes.task` は Task Hub の succeeded ≠ Hermes の完了（`result.hermes.status` を見る＝既存）。VPS の新しい説明文に「received は承認待ちではない・5〜10 分」 |
+| 受付と処理完了を区別 | 写しの capabilities に「automatically／after_human_approval」、`hermes.task` は Task Hub の succeeded ≠ Hermes の完了（`result.hermes.status` を見る＝既存）。VPS の新しい説明文に「received は承認待ちではない・5〜10 分」 |
 | 取り込みの周期（300 秒）の短縮 | **未実施・Human の判断**（LaunchAgent の変更）。今日の実測：回の所要は数秒（5 件の Vault・状態の依頼で 00:35:00→00:35:11）、Mac mini の CPU は 16〜31%・load 2 前後（12 論理 CPU）。案：読み取りの intent だけを 60〜120 秒ごとに取りに行く軽い回を足す（VPS への pull が 2.5〜5 倍・VPS の rate limit〔IP ごと 10 秒 20 回〕の範囲）。台帳 `task-hub-poll-interval` |
 
 Duet の思い込みの訂正（指示文 §9-3 の 3 に足す 1 文の案）：「受け付けた（received）は承認待ちではない。読み取りの intent は Mac が約 5 分以内に自動で処理する。Hermes は 11 月 18 日に Mac の端末からの依頼で実行済み。Vault は Mac に在り vault.* で読める。Remote Control は Claude Code の session の操作だけで、Mac の承認（端末）や sudo の代わりにはならない。」
+
+## 9-2. 確認カードでの承認（2026-12-18・Human 決定）
+承認を Mac の端末ではなく Duet の確認カードで押せる（`approve_task`／`reject_task`・AI だけでは承認できない）。仕組み・限界・Human の設定は `docs/duet-approval-card.md`。上の「Duet からは承認できない」は、この機能を有効にしていない時の話。
 
 ## 10. 継続開発（2026-12-07 午後）
 

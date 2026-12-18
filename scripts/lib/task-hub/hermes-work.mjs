@@ -16,11 +16,25 @@
  *  10. 印を消し、排他を返す
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, openSync, rmSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, openSync, writeFileSync, rmSync, writeSync } from 'node:fs';
+import path from 'node:path';
+import { approvalProblem, currentDigest } from './approval.mjs';
+import { readSmallFile } from './safe-read.mjs';
 import { collectHermesResults } from './hermes-results.mjs';
 import { endJobWithoutResult, noteUsage, recoverInterrupted, selectNext, startJob, WORK_LOCK, WORK_LOCK_MAX_AGE_MS } from './hermes-jobs.mjs';
 
 export const RUN_SECONDS = 120;
+/**
+ * Hermes が実際に読む inbox の file が、承認した内容（title・body・kind・approval の digest）と同じか。{ same, doc }。
+ * 端末の確かめ直し（scripts/hermes-work.mjs reconfirmStale）と無人の実行（runWork unattended）が同じ比べを使う（2026-12-18）
+ */
+export function inboxMatchesApproval(task, inbox) {
+  let doc = null;
+  try { doc = JSON.parse(readSmallFile(path.join(inbox, `${task.task_id}.json`), 64 * 1024)); } catch { doc = null; }
+  const same = Boolean(doc && doc.task_id === task.task_id && doc.title === task.params.title && doc.body === task.params.body && doc.kind === task.params.kind
+    && typeof task.approval?.digest === 'string' && doc.approval_record?.digest === task.approval.digest && currentDigest(task) === task.approval.digest && task.content_digest === task.approval.digest);
+  return { same, doc };
+}
 /** 承認の期限（approval.expires_at）を過ぎたか。承認の記録が無い・壊れている時も過ぎた側（確かめ直しを求める） */
 export const approvalStale = (task, nowMs) => !(Date.parse(task?.approval?.expires_at ?? '') > nowMs);
 /**
@@ -74,7 +88,7 @@ const sha = (buf) => createHash('sha256').update(buf).digest('hex');
  * sys：{ preflight(task, ctx) → { ok, code? }, exec(task, ctx) → { exit, signal, timedOut }, readUsage(ctx) → obj|null, listOutbox() → [name],
  *        readOutbox(name) → Buffer|null（symlink・FIFO・大きすぎる file は null）, quarantineOutbox(name, why), killStragglers(ctx), alive?(job) → bool }
  */
-export async function runWork({ store, config, sys, now = () => Date.now(), taskId = null, retry = false, paidOk = false, checkOnly = false, reconfirmed = new Set(), collect = collectHermesResults, waitRunLock = defaultWaitRunLock, log = () => {} }) {
+export async function runWork({ store, config, sys, now = () => Date.now(), taskId = null, retry = false, paidOk = false, checkOnly = false, unattended = false, reconfirmed = new Set(), collect = collectHermesResults, waitRunLock = defaultWaitRunLock, log = () => {} }) {
   const inbox = config?.hermes_inbox;
   const outbox = config?.hermes_outbox;
   if (typeof inbox !== 'string' || typeof outbox !== 'string') return { code: 'not_connected' };
@@ -85,7 +99,25 @@ export async function runWork({ store, config, sys, now = () => Date.now(), task
   try {
     const recovered = recoverInterrupted(store, { at: now(), ownLock: true, alive: (j) => sys.alive?.(j) ?? false });
     for (const id of recovered) log(`前の実行が途中で止まっていた：${id} → interrupted（やり直すなら --task ${id} --retry）`);
-    let sel = selectNext(store, { inbox, outbox, taskId, retry });
+    // 無人の実行（2026-12-18・docs/hermes-work.md §13）：やり直し・確かめ直しをしない。承認の記録が内容と合い期限内の 1 件だけを選ぶ（古い承認・記録が無い・内容が違う物は選ばず approval_stale）
+    if (unattended && (retry || checkOnly)) return { code: 'unattended_refused' };
+    // inbox の file が承認と違う物も選ばない（数える。後ろの有効な 1 件を塞がない）。違いは task ごとに 1 回だけ audit と印に残す（Human が見る・値は書かない）
+    let mismatched = 0;
+    const markMismatch = (t) => {
+      mismatched += 1;
+      try {
+        const mark = store.path(`hermes-inbox-mismatch-${t.task_id}`);
+        if (!existsSync(mark)) { writeFileSync(mark, `${new Date(now()).toISOString()}\n`, { mode: 0o600 }); store.audit({ task_id: t.task_id, event: 'hermes_inbox_mismatch' }, now()); }
+      } catch { /* 残せなくても止める側は変わらない */ }
+    };
+    const skip = unattended ? (t) => {
+      if (approvalProblem(t, now()) !== null || approvalStale(t, now())) return true;
+      if (!inboxMatchesApproval(t, inbox).same) { markMismatch(t); return true; }
+      return false;
+    } : null;
+    let sel = selectNext(store, { inbox, outbox, taskId, retry, skip });
+    if (unattended && taskId && sel.task && skip(sel.task)) return { code: mismatched ? 'inbox_mismatch' : 'approval_stale', task_id: sel.task.task_id, recovered };
+    if (unattended && !sel.task && sel.skipped) return { code: mismatched ? 'inbox_mismatch' : 'approval_stale', recovered };
     if (sel.code === 'rejected_result_present') {
       // 記録しなかった結果の file が残っている：隔離してからやり直す（2026-11-13 監査 F4）
       sys.quarantineOutbox(`${taskId}.json`, 'rejected');
@@ -95,7 +127,7 @@ export async function runWork({ store, config, sys, now = () => Date.now(), task
     const task = sel.task;
     const base = { recovered, task_id: task.task_id };
     const stale = approvalStale(task, now());
-    if (!paidOk && !checkOnly) return { ...base, code: 'paid_not_ok', ...(stale ? { approval_stale: true } : {}) };
+    if (!paidOk && !checkOnly && !unattended) return { ...base, code: 'paid_not_ok', ...(stale ? { approval_stale: true } : {}) };
     // checkOnly＝課金なしの確かめだけ（Hermes に依頼を実行させない＝承認の確かめ直しは要らない・記録は変えない・2026-11-18）
     if (stale && !checkOnly) {
       if (!reconfirmed.has(task.task_id)) return { ...base, code: 'approval_stale' };

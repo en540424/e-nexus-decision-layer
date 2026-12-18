@@ -13,7 +13,8 @@ import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSyn
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { tryLockDir } from './lib/task-hub/store.mjs';
+import { jobStatus } from './lib/task-hub/hermes-jobs.mjs';
+import { openStore, tryLockDir } from './lib/task-hub/store.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_STORE = path.join(homedir(), 'e-nexus-runtime', 'mac-runtime-state', 'task-hub');
@@ -34,6 +35,19 @@ function pauseCodeOf(store) {
 }
 function hermesRunning(store, now = Date.now()) {
   try { return now - statSync(path.join(store, HERMES_RUN_MARK)).mtimeMs < HERMES_RUN_MAX_MS; } catch { return false; }
+}
+
+/**
+ * 無人の Hermes の 1 件を走らせる回か（2026-12-18）：local config の hermes_unattended.enabled が true で、渡し終えて実行待ち（waiting）の hermes.task が 1 件以上ある時だけ。
+ * 読むだけ（承認も実行もしない）。読めなければ false（休眠）
+ */
+export function hermesAutoDue(store) {
+  try {
+    const cfg = JSON.parse(readFileSync(path.join(store, 'config.json'), 'utf8'));
+    if (cfg?.hermes_unattended?.enabled !== true) return false;
+    const st = openStore(store);
+    return st.listTasks().some((t) => t.intent === 'hermes.task' && t.state === 'succeeded' && jobStatus(st, t.task_id) === 'waiting');
+  } catch { return false; }
 }
 
 function lastJson(text) {
@@ -57,8 +71,13 @@ export function step(name, script, args, { run = spawnSync, node = process.execP
 export const QUICK_LAST_FILE = 'cycle-quick-last.json';
 /** 回どうしの排他（2026-12-07）：5 分の回と quick 回が同時に pull・intake しない。中身は owner.json（pid・started_at） */
 export const CYCLE_LOCK_DIR = 'cycle.lock';
-/** 回の最長（run 120 秒＋業務 120 秒＋他の段＋写し 60 秒 ≒ 8 分）。これより古い lock は持ち主が死んだと見なす */
-export const CYCLE_LOCK_MAX_MS = 15 * 60_000;
+/**
+ * Hermes の無人の 1 件（hermes-auto・2026-12-18）の枠。途中で殺すと job が interrupted になる（有料のやり直しが要る）＝最悪の合計より長くする。
+ * 最悪：preflight（前の profile の隔離の待ち 70 秒＋launcher 50 秒＋課金なしの起動の確かめ 140 秒＋他の確かめ ≒ 280 秒）＋ hermes -z の実行 150 秒（120 秒＋30 秒）＋ run.lock の待ち 160 秒（defaultWaitRunLock）＋取り込み ≒ 600 秒。
+ */
+export const HERMES_AUTO_TIMEOUT_MS = 600_000;
+/** 回の最長（pull 45＋intake 45＋run 120＋collect 45＋業務 120＋push 45＋写し 60 ＝ 480 秒 ≒ 8 分。無人の Hermes が走る回は＋600 秒 ＝ 1080 秒 ＝ 18 分＝下の 25 分の中）。これより古い lock は持ち主が死んだと見なす */
+export const CYCLE_LOCK_MAX_MS = 25 * 60_000;
 /** 5 分の回が quick 回の終わりを待つ最長（quick 回は普通 数秒〜60 秒） */
 export const FULL_WAIT_MS = 90_000;
 const QUICK_MAX = 3;
@@ -104,7 +123,7 @@ export function quickCycle({ store = DEFAULT_STORE, run = spawnSync, node = proc
   } finally { release(); }
 }
 
-export function cycle({ store = DEFAULT_STORE, max = DEFAULT_MAX, run = spawnSync, node = process.execPath, lock = tryCycleLock, clock = Date.now, sleep = sleepSync, waitMs = FULL_WAIT_MS } = {}) {
+export function cycle({ store = DEFAULT_STORE, max = DEFAULT_MAX, run = spawnSync, node = process.execPath, lock = tryCycleLock, clock = Date.now, sleep = sleepSync, waitMs = FULL_WAIT_MS, hermesDue = hermesAutoDue } = {}) {
   if (!existsSync(path.join(store, 'config.json'))) return { code: 'not_configured', exit: 0, steps: [] };
   // quick 回（数秒〜60 秒）が動いていれば終わるまで待つ（2026-12-07）。待っても取れない＝問題として残す（host-health が続けば知らせる）
   let release = lock(store, { now: clock(), mode: 'full' });
@@ -113,10 +132,10 @@ export function cycle({ store = DEFAULT_STORE, max = DEFAULT_MAX, run = spawnSyn
     writeLast(store, { at: new Date(clock()).toISOString(), code: 'problem', failed: ['cycle_lock'] });
     return { code: 'problem', exit: 1, steps: [{ step: 'cycle_lock', exit: 1, code: 'busy' }] };
   }
-  try { return fullCycle({ store, max, run, node }); } finally { release(); }
+  try { return fullCycle({ store, max, run, node, hermesDue }); } finally { release(); }
 }
 
-function fullCycle({ store, max, run, node }) {
+function fullCycle({ store, max, run, node, hermesDue = hermesAutoDue }) {
   const inbox = path.join(store, 'inbox', 'vps-intake');
   mkdirSync(inbox, { recursive: true, mode: 0o700 });
   const s = ['--store', store];
@@ -130,6 +149,9 @@ function fullCycle({ store, max, run, node }) {
   const breaker = paused && pauseCodeOf(store) === 'circuit_open';
   if (!paused) go('run', 'task-hub.mjs', ['run', '--max', String(max), '--budget', String(RUN_BUDGET_SEC), ...s], RUN_TIMEOUT_MS);
   if (!hermesRunning(store)) go('collect_hermes', 'task-hub.mjs', ['collect-hermes', ...s]);
+  // Hermes の無人の 1 件（2026-12-18・docs/hermes-work.md §13）：5 分の回だけ（quick 回では走らせない）。config の hermes_unattended.enabled で、承認済みの実行待ちが在る時だけ。
+  // 承認・やり直しはしない（承認が古い物は飛ばす）。結果は下の push が依頼元へ返す。出力は code だけ
+  if (!paused && !hermesRunning(store) && hermesDue(store)) go('hermes-auto', 'hermes-work.mjs', ['run', '--unattended', '--store', store], HERMES_AUTO_TIMEOUT_MS);
   // 業務の週 1 回のバックアップ（2026-11-13・dropbox の設定が無ければ何もしない＝休眠。時刻が来た週だけ通信する）
   // Human の PAUSE の間は業務の段も動かさない（Task Hub を止めた＝Dropbox にも触らない・監査 nit 9）
   if (!paused) {

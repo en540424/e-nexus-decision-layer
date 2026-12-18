@@ -11,6 +11,11 @@
  *   status = { v: 1, channel, task_ref, source, state, updated_at, nonce, body（結果の JSON の文字列）, sig }
  *   sig    = HMAC-SHA256(鍵, "edl-task-status-v1\n" + channel + "\n" + task_ref + "\n" + source + "\n" + state + "\n" + updated_at + "\n" + nonce + "\n" + sha256hex(body))
  *
+ * 承認の封（2026-12-18・docs/duet-approval-card.md）：Duet の確認カードで Human が押した承認・却下だけが入る封。同じ鍵で、署名の domain の語を変える
+ * （通常の依頼の封の署名では承認の封にならない・承認の封の署名では通常の依頼にならない）。VPS の受け口の approve_task／reject_task だけが作る。
+ *   approval = { v: 1, kind: 'approval', channel, source, received_at, nonce, body, sig }
+ *   sig      = HMAC-SHA256(鍵, "edl-task-approval-v1\n" + channel + "\n" + source + "\n" + received_at + "\n" + nonce + "\n" + sha256hex(body))
+ *
  * 鍵は 32 byte 以上。値はどこにも書かない（log・error・結果）。検査は timingSafeEqual。
  */
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
@@ -42,6 +47,18 @@ function recordParts({ channel, source, received_at, nonce, body }) {
   return ['edl-task-v1', channel, source, String(received_at), nonce, sha256hex(body)];
 }
 
+function approvalParts({ channel, source, received_at, nonce, body }) {
+  return ['edl-task-approval-v1', channel, source, String(received_at), nonce, sha256hex(body)];
+}
+
+/** 承認の封を作る（VPS の approve_task／reject_task だけが呼ぶ）。body は承認の内容の JSON の文字列 */
+export function sealApproval(key, { channel, source, received_at, body, nonce = newNonce() }) {
+  const r = { v: WIRE_VERSION, channel, source, received_at, nonce, body };
+  const why = shapeError(r);
+  if (why) throw new Error(`cannot seal approval: ${why}`);
+  return { v: WIRE_VERSION, kind: 'approval', channel, source, received_at, nonce, body, sig: mac(key, approvalParts(r)) };
+}
+
 /** 封を作る（認証できた側だけが呼ぶ）。body は文字列（依頼の JSON をそのまま） */
 export function sealRecord(key, { channel, source, received_at, body, nonce = newNonce() }) {
   const r = { v: WIRE_VERSION, channel, source, received_at, nonce, body };
@@ -68,16 +85,19 @@ export function shapeError(r) {
  * 再送（同じ nonce）の判定はここではしない（保存先を持つ queue の仕事）。
  */
 export function openRecord(raw, { keyFor, now, skewMs = 5 * 60_000, maxAgeMs = RECORD_MAX_AGE_MS }) {
-  const known = new Set(['v', 'channel', 'source', 'received_at', 'nonce', 'body', 'sig']);
+  const known = new Set(['v', 'kind', 'channel', 'source', 'received_at', 'nonce', 'body', 'sig']);
   if (raw && typeof raw === 'object' && Object.keys(raw).some((k) => !known.has(k))) return { ok: false, code: 'unknown_field' };
+  // kind は 'approval' だけ（承認の封）。無ければ通常の依頼の封。kind の有る無しで署名の domain が決まる＝取り違えた署名は bad_signature
+  const isApproval = raw && typeof raw === 'object' && Object.hasOwn(raw, 'kind');
+  if (isApproval && raw.kind !== 'approval') return { ok: false, code: 'unknown_kind' };
   const why = shapeError(raw);
   if (why) return { ok: false, code: `shape_${why}` };
   const key = keyFor(raw.channel);
   if (!keyOk(key)) return { ok: false, code: 'unknown_channel' };
-  if (!same(mac(key, recordParts(raw)), raw.sig)) return { ok: false, code: 'bad_signature' };
+  if (!same(mac(key, isApproval ? approvalParts(raw) : recordParts(raw)), raw.sig)) return { ok: false, code: 'bad_signature' };
   if (raw.received_at > now + skewMs) return { ok: false, code: 'future' };
   if (now - raw.received_at > maxAgeMs) return { ok: false, code: 'too_old' };
-  return { ok: true, record: { channel: raw.channel, source: raw.source, received_at: raw.received_at, nonce: raw.nonce, body: raw.body } };
+  return { ok: true, record: { ...(isApproval ? { kind: 'approval' } : {}), channel: raw.channel, source: raw.source, received_at: raw.received_at, nonce: raw.nonce, body: raw.body } };
 }
 
 function statusParts({ channel, task_ref, source, state, updated_at, nonce, body }) {

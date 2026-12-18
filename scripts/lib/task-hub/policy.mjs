@@ -48,12 +48,18 @@ export function loadCatalog(file = DEFAULT_CATALOG) {
     if (i.max_params_bytes !== undefined && !(Number.isInteger(i.max_params_bytes) && i.max_params_bytes <= 14_000)) bad(`${name}.max_params_bytes`);
     // usage（2026-11-16）：params の形の誤りで断った時に依頼元へ返す、呼び方の 1 行（台帳に書いた決まった文だけ＝依頼の中身は混ざらない）
     if (i.usage !== undefined && !isHint(i.usage)) bad(`${name}.usage`);
+    // 確認カード（2026-12-18・approval-card.mjs）：card は何を・どこで・何が変わるかの決まった文。card_approval: false はカードでの承認から外す（Mac の端末の承認だけ）
+    if (i.card !== undefined && !(i.card && typeof i.card === 'object' && ['what', 'where', 'changes'].every((k) => typeof i.card[k] === 'string' && i.card[k].length >= 1 && i.card[k].length <= 300) && Object.keys(i.card).length === 3)) bad(`${name}.card`);
+    if (i.card_approval !== undefined && typeof i.card_approval !== 'boolean') bad(`${name}.card_approval`);
   }
   return c;
 }
 
 /** 削除の語（intent の区切り〔.・-・_〕のどれかの部品が当たれば forbidden）。2026-12-07 Human 方針 */
 export const DELETE_INTENT_RE = /(^|[._-])(delete|remove|rm|trash|purge|wipe|erase|destroy|unlink|truncate|drop)([._-]|$)/;
+
+/** 承認・却下の名前の intent（task.approve・task.reject と、その下）は台帳に関係なく forbidden。承認は承認の封（card-approval.mjs）と Mac の端末の承認だけ（2026-12-18） */
+export const APPROVAL_INTENTS = /^task\.(approve|reject)(\.|$)/;
 
 /** local config を読んで検査する。file は他のユーザーが書ける権限だと拒否 */
 export function loadLocalConfig(file) {
@@ -94,6 +100,13 @@ export function validateConfig(c) {
   if (c.files !== undefined) { try { validateFilesConfig(c.files, c.businesses); } catch { bad('files'); } }
   // Mac mini 本体の計測を status.query の詳細に入れるか（2026-12-07）
   if (c.host_metrics !== undefined && !(c.host_metrics && typeof c.host_metrics === 'object' && typeof c.host_metrics.enabled === 'boolean' && Object.keys(c.host_metrics).length === 1)) bad('host_metrics');
+  // Hermes の無人の実行（2026-12-18・docs/hermes-work.md §13）：{ enabled: boolean } だけ。無い＝無効（承認済みでも端末の Human が実行する）
+  if (c.hermes_unattended !== undefined && !(c.hermes_unattended && typeof c.hermes_unattended === 'object' && !Array.isArray(c.hermes_unattended) && typeof c.hermes_unattended.enabled === 'boolean' && Object.keys(c.hermes_unattended).length === 1)) bad('hermes_unattended');
+  // Duet の確認カードでの承認（2026-12-18・docs/duet-approval-card.md）。無い・enabled が false ＝カードの承認は全部断る。sources は承認を受けてよい依頼元
+  if (c.card_approval !== undefined) {
+    const ca = c.card_approval;
+    if (!ca || typeof ca !== 'object' || Array.isArray(ca) || typeof ca.enabled !== 'boolean' || !Array.isArray(ca.sources) || ca.sources.some((x) => typeof x !== 'string' || !Object.hasOwn(c.sources, x) || x === 'human-cli') || Object.keys(ca).some((k) => k !== 'enabled' && k !== 'sources')) bad('card_approval');
+  }
   if (c.business_backup_dir !== undefined && (typeof c.business_backup_dir !== 'string' || !c.business_backup_dir.startsWith('/'))) bad('business_backup_dir');
   return c;
 }
@@ -131,7 +144,7 @@ async function askGateway(gateway, intent, flags) {
 
 export function createPolicy({ catalog = loadCatalog(), config, gateway = defaultGateway() }) {
   // 削除は禁止（2026-12-07 Human 方針「削除は禁止・AI 作業領域にも適用」）：名前のどの区切りにも削除の語がある intent は台帳・config に関係なく forbidden（承認もできない）
-  const prefixMatch = (intent) => DELETE_INTENT_RE.test(intent) || catalog.forbidden_prefixes.some((p) => (p.endsWith('.') ? intent.startsWith(p) : intent === p || intent.startsWith(`${p}.`)));
+  const prefixMatch = (intent) => DELETE_INTENT_RE.test(intent) || APPROVAL_INTENTS.test(intent) || catalog.forbidden_prefixes.some((p) => (p.endsWith('.') ? intent.startsWith(p) : intent === p || intent.startsWith(`${p}.`)));
   const entryOf = (intent) => catalog.intents[intent] ?? null;
 
   /** 台帳と local config だけで決まる部分（Gateway なし）。{ ok:false, code } か { ok:true, class, handler, reasons, entry } */

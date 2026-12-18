@@ -28,8 +28,8 @@ export function approvalProblem(task, nowMs) {
   return null;
 }
 
-function gate(store, id, { confirm, isTTY }, from = 'awaiting_approval') {
-  if (isTTY !== true) return { ok: false, code: 'tty_required' };
+function gate(store, id, { confirm, isTTY }, from = 'awaiting_approval', { card = false } = {}) {
+  if (!card && isTTY !== true) return { ok: false, code: 'tty_required' };
   let task = null;
   try { task = store.readTask(id); } catch { /* 形の悪い id */ }
   if (!task) return { ok: false, code: 'not_found' };
@@ -61,6 +61,27 @@ export function reject(store, id, { confirm, actor = userInfo().username, isTTY 
   const g = gate(store, id, { confirm, isTTY });
   if (!g.ok) return g;
   const t = store.transition(id, 'rejected', { event: 'rejected_by_human', code: 'rejected_by_human', patch: { rejection: { by: actor, at: new Date(now).toISOString(), ...viaOf(via) } }, at: now });
+  return { ok: true, task: t };
+}
+
+/**
+ * Duet の確認カードでの承認・却下（2026-12-18・docs/duet-approval-card.md）。呼ぶのは card-approval.mjs だけで、
+ * 承認の封（approval ドメインの署名）・config の許可・カードの文の一致を見終えた後。TTY は要らない（Human は claude.ai の確認カードを押した）。
+ * 記録は approve と同じ transition の道・同じ digest と 24 時間の期限。by は 'human'・via は 'duet_card'
+ */
+export function approveByCard(store, id, { confirm, now = store.now(), expiresAtMs = now + APPROVAL_TTL_MS } = {}) {
+  const g = gate(store, id, { confirm }, 'awaiting_approval', { card: true });
+  if (!g.ok) return g;
+  const approval = { by: 'human', via: 'duet_card', at: new Date(now).toISOString(), digest: g.task.content_digest, expires_at: new Date(expiresAtMs).toISOString() };
+  const t = store.transition(id, 'queued', { event: 'approved', patch: { approval }, at: now });
+  return { ok: true, task: t };
+}
+
+/** from：承認待ち（既定）か、カードで承認した後でまだ queued の task（取り消し） */
+export function rejectByCard(store, id, { confirm, now = store.now(), from = 'awaiting_approval' } = {}) {
+  const g = gate(store, id, { confirm }, from, { card: true });
+  if (!g.ok) return g;
+  const t = store.transition(id, 'rejected', { event: 'rejected_by_human', code: 'rejected_by_human', patch: { rejection: { by: 'human', via: 'duet_card', at: new Date(now).toISOString() } }, at: now });
   return { ok: true, task: t };
 }
 

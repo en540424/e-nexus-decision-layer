@@ -163,7 +163,8 @@ test('E2E：台帳に無い intent は承認待ち（依頼元に待っている
   const [wait] = outbox(env);
   assert.deepEqual([wait.state, wait.body.state], ['awaiting_approval', 'awaiting_approval']);
   const t = env.store.readTask(r.task_id);
-  assert.ok(!wait.body.code && !JSON.stringify(wait).includes(t.content_digest.slice(0, 12)));
+  // 2026-12-18：確認コードは中身の指紋（秘密ではない）。承認の根拠は別の署名と Human の確認カード（docs/duet-approval-card.md）
+  assert.ok(!wait.body.code && wait.body.approval.confirm_code === t.content_digest.slice(0, 12) && wait.body.approval.card.includes(t.content_digest), 'カードに content_digest の全部（カードが同じなら中身も同じ）');
   assert.equal(approve(env.store, t.task_id, { confirm: t.content_digest.slice(0, 12), actor: 'tester', isTTY: true, now: env.clock.t }).ok, true);
   const out = await go(env);
   assert.deepEqual([out.ran[0].state, out.ran[0].code], ['blocked', 'no_handler']);

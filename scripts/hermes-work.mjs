@@ -14,6 +14,7 @@
  *           -z は sandbox の中の同じ process で動かす（v0.22.4 の `hermes -z` は常駐の gateway へ渡す client＝使わない。lib/hermes-sandbox.mjs の inProcessCommand・2026-11-18 夜）
  *        やり直し（時間切れ・結果なし・結果の拒否・中断）は --task <id> --retry（有料・最大 3 回）
  *   node scripts/hermes-work.mjs dismiss <task_id> --confirm <12hex>   実行せずに閉じる（waiting・やり直し待ち。端末だけ。確認コードは task-hub show と同じ）
+ *   node scripts/hermes-work.mjs run --unattended   無人の 1 件（2026-12-18・config の hermes_unattended.enabled の時だけ・端末も password も要らない・docs §13。task-hub-cycle の hermes-auto が呼ぶ）
  *   sh deploy/macos/hermes-work-run.sh --paid-ok  は run と同じ
  *
  * 変えないもの：Hermes の設定・権限・常駐・鍵の file。作るもの：hermes の root の下の業務の home（~/.hermes/e-nexus-work・初回だけ。profiles/ の外＝
@@ -32,9 +33,9 @@ import { fileURLToPath } from 'node:url';
 import { inProcessCommand, LEGACY_WORK_HOME_REL, LOADER, sandboxArgs, WORK_HOME_NAME, WORK_LOCKED_DIRS, WORK_SOUL_MD } from './lib/hermes-sandbox.mjs';
 import { HANDLERS } from './lib/task-hub/handlers.mjs';
 import { businessServices } from './lib/task-hub/business-services.mjs';
-import { confirmCodeOf, currentDigest } from './lib/task-hub/approval.mjs';
+import { confirmCodeOf } from './lib/task-hub/approval.mjs';
 import { dismissJob, jobStatus, pgrepAlive, selectNext } from './lib/task-hub/hermes-jobs.mjs';
-import { approvalStale, runWork } from './lib/task-hub/hermes-work.mjs';
+import { approvalStale, inboxMatchesApproval, runWork } from './lib/task-hub/hermes-work.mjs';
 import { createPolicy, loadCatalog, loadLocalConfig } from './lib/task-hub/policy.mjs';
 import { runOnce } from './lib/task-hub/runner.mjs';
 import { readSmallFile } from './lib/task-hub/safe-read.mjs';
@@ -52,6 +53,10 @@ const USAGE = `${HH}/work/work-run-usage.json`;
 const PROBE_USAGE = `${HH}/work/work-probe-usage.json`;
 const GATEWAY = 'gateway run --external-supervisor';
 const RSS_LIMIT_MIB = 2048;
+/** 無人の sudo の確かめ（必ず -u hermes・NOPASSWD の list に在る無害な command。-v は使わない）。引数は sudo の後ろ */
+export const HERMES_SUDO_PROBE = Object.freeze(['-n', '-u', HU, '-H', '/bin/test', '-d', '/']);
+/** 無人の入口の確かめ：hermes として /bin/test が password なしで動くか */
+export const sudoProbe = (run = spawnSync) => run('/usr/bin/sudo', [...HERMES_SUDO_PROBE], { stdio: 'ignore', timeout: 15_000 }).status === 0;
 const PROBE_SECONDS = 120; // 無効な鍵＝課金なし。in-process の起動は gateway の client より重い（taskpolicy -b・sandbox の中で __pycache__ を書けない）＝60 秒では足りない恐れ（監査 11-18 夜）
 const OUTBOX_READ_MAX = 64 * 1024;
 const SECRET_SHAPE = /sk-ant-[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{16,}|[0-9a-f]{64,}/g;
@@ -99,11 +104,12 @@ export function classifyProbe(pr, usageText = '') {
 }
 
 export function parse(argv) {
-  const a = { command: argv[0], paidOk: false, checkOnly: false, retry: false, approve: true, task: null, store: null, confirm: null, positional: [] };
+  const a = { command: argv[0], paidOk: false, checkOnly: false, unattended: false, retry: false, approve: true, task: null, store: null, confirm: null, positional: [] };
   for (let i = 1; i < argv.length; i += 1) {
     const k = argv[i];
     if (k === '--paid-ok') a.paidOk = true;
     else if (k === '--check-only') a.checkOnly = true;
+    else if (k === '--unattended') a.unattended = true;
     else if (k === '--retry') a.retry = true;
     else if (k === '--no-approve') a.approve = false;
     else if (['--task', '--store', '--confirm'].includes(k)) { if (argv[i + 1] === undefined) throw new Error(`${k} needs a value`); a[k.slice(2)] = argv[i + 1]; i += 1; } else if (k.startsWith('--')) throw new Error(`unknown argument: ${k}`);
@@ -113,6 +119,13 @@ export function parse(argv) {
   if (a.task !== null && !TASK_ID_RE.test(a.task)) throw new Error('--task needs a task id');
   if (a.retry && !a.task) throw new Error('--retry needs --task <id>（やり直す 1 件を指定する）');
   if (a.checkOnly && (a.paidOk || a.command !== 'run')) throw new Error('--check-only は run だけ・--paid-ok と一緒に使わない（課金なしの確かめで止める）');
+  // 無人の実行（2026-12-18）：run だけ。--paid-ok・--check-only・--retry とは使わない（有料の実行は今回 1 件・やり直しは Human が端末で）。承認は自分ではしない
+  if (a.unattended) {
+    if (a.command !== 'run') throw new Error('--unattended は run だけ');
+    if (a.retry) throw new Error('--unattended は --retry と一緒に使わない（やり直しは Human が端末で）');
+    if (a.paidOk || a.checkOnly) throw new Error('--unattended は --paid-ok・--check-only と一緒に使わない');
+    a.approve = false;
+  }
   if (a.command === 'dismiss' && (!TASK_ID_RE.test(a.positional[0] ?? '') || !/^[0-9a-f]{12}$/.test(a.confirm ?? ''))) throw new Error('dismiss <task_id> --confirm <12hex>');
   return a;
 }
@@ -256,7 +269,7 @@ export async function isolateLegacyProfile(run, root, { waitSeconds = 70, pollSe
  * 本番の置き場所と実行の仕方（hermes ユーザー・sudo）。test は同じ形の layout を渡して、本番と同じ確かめ・起動・取り込みの code を
  * 自分の user・偽の root・本物の sandbox で動かす（tests/hermes-chain-20261118.test.mjs）。
  */
-export function productionLayout() {
+export function productionLayout({ unattended = false } = {}) {
   return {
     user: HU, home: HH, root: ROOT, workHome: WORK_HOME, bin: HERMES_BIN, usage: USAGE, probeUsage: PROBE_USAGE,
     usersRoot: '/Users', systemTmp: '/private/var/folders', probeSeconds: PROBE_SECONDS, runSeconds: null, keepDenials: true,
@@ -270,7 +283,8 @@ export function productionLayout() {
       if (!ok(sh('/usr/bin/pgrep', ['-U', HU, '-f', GATEWAY]))) return 'gateway_not_running';
       const rss = sh('/bin/ps', ['-U', HU, '-o', 'rss=']).stdout.split('\n').reduce((a, x) => a + (Number(x.trim()) || 0), 0) / 1024;
       if (rss >= RSS_LIMIT_MIB) return 'hermes_rss_high';
-      if (!ok(sh('/usr/bin/sudo', ['-n', '-v']))) return 'sudo_failed'; // password は run の初めに聞いた（排他を取る前）
+      // 無人の実行は `sudo -v` を使わない（-v は enexus 自身の sudo の timestamp を更新する＝管理者の sudo が password なしになりうる・2026-12-18）。hermes としての無害な command で確かめる
+      if (unattended) { if (!ok(sh('/usr/bin/sudo', [...HERMES_SUDO_PROBE]))) return 'sudo_failed'; } else if (!ok(sh('/usr/bin/sudo', ['-n', '-v']))) return 'sudo_failed'; // password は run の初めに聞いた（排他を取る前）
       return null;
     },
     /** hermes が読めてはいけない Mac の user の場所 */
@@ -284,7 +298,7 @@ export function layoutParams(L, { request, brief, result, usage }) {
 }
 
 /** macOS の実装（sudo・sandbox-exec・hermes）。lib/task-hub/hermes-work.mjs の runWork が使う */
-export function macSys({ store, log, outbox, layout = productionLayout() }) {
+export function macSys({ store, log, outbox, unattended = false, layout = productionLayout({ unattended }) }) {
   const L = layout;
   const sh = (cmd, args, opts = {}) => spawnSync(cmd, args, { encoding: 'utf8', timeout: 30_000, maxBuffer: 4 * 1024 * 1024, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'], ...opts });
   const asHermes = L.asUser(sh);
@@ -444,10 +458,7 @@ export async function reconfirmStale({ store, config, taskId, retry, out, isTTY,
   if (!t || !approvalStale(t, now)) return { ok, declined: false };
   const stop = (msg) => { out(msg); return { ok, declined: true }; };
   if (!isTTY) return stop(`承認から 24 時間を過ぎた依頼：${t.task_id}（端末で実行すると、全文を見て確かめ直せる。今回は実行しない）`);
-  let doc = null;
-  try { doc = JSON.parse(readSmallFile(path.join(config.hermes_inbox, `${t.task_id}.json`), 64 * 1024)); } catch { doc = null; }
-  const same = doc && doc.task_id === t.task_id && doc.title === t.params.title && doc.body === t.params.body && doc.kind === t.params.kind
-    && typeof t.approval?.digest === 'string' && doc.approval_record?.digest === t.approval.digest && currentDigest(t) === t.approval.digest && t.content_digest === t.approval.digest;
+  const { same, doc } = inboxMatchesApproval(t, config.hermes_inbox);
   if (!same) return stop(`inbox の file が承認した内容と違う・読めない：${t.task_id}（実行しない。Claude Code に伝える）`);
   out(`\n── 承認から 24 時間を過ぎた Hermes の依頼：${t.task_id}（承認 ${t.approval.at ?? '-'}・依頼元 ${t.source}・${t.business}）\n今の内容（params の全文）：\n${fullParams(t)}${doc.context?.generated_at ? `\n添えた状況（context）の作った時刻：${doc.context.generated_at}（渡した時の状況。今の状況ではない）` : ''}\n確認コード：${confirmCodeOf(t)}`);
   const code = String(await ask('この内容のまま Hermes に実行させる（有料）なら確認コードを入力。やめるなら空のまま Enter：')).trim();
@@ -465,7 +476,27 @@ async function deliver({ store, configPath, out }) {
   }
 }
 
-export async function main(argv, { out = (s) => console.log(s), err = (s) => console.error(s), isTTY = Boolean(process.stdin.isTTY && process.stdout.isTTY), sudoValidate = () => spawnSync('/usr/bin/sudo', ['-v'], { stdio: 'inherit' }).status === 0, ask = null, makeSys = null } = {}) {
+/** 無人の実行の最後の 1 行（task-hub-cycle の step が code を読む。本文・params は出さない） */
+const unattendedEnd = (out, code, task_id) => { out(JSON.stringify({ component: 'edl-hermes-unattended', code, ...(task_id ? { task_id } : {}) })); };
+/** 問題ではない終わり方（exit 0）。sudo_not_configured・preflight_* 等は Human が直す物＝exit 1 */
+const UNATTENDED_QUIET = new Set(['unattended_disabled', 'nothing', 'not_connected', 'busy', 'approval_stale', 'done', 'failed', 'result_waiting']);
+
+/**
+ * 無人の実行（2026-12-18・docs/hermes-work.md §13）：config の hermes_unattended.enabled の時だけ、承認済み・期限内（24 時間以内）の 1 件を、端末も password も無しで有料実行する。
+ * 承認はしない・期限切れは聞かずに飛ばす・やり直さない。sudo は hermes としての無害な command（`sudo -n -u hermes -H /bin/test -d /`。-v は使わない）＝通らなければ sudo_not_configured で何も課金しない。排他・印は runWork のもの
+ */
+async function unattendedRun({ a, store, config, out, makeSys, sudoCheck }) {
+  const end = (code, task_id) => { unattendedEnd(out, code, task_id); return UNATTENDED_QUIET.has(code) ? 0 : 1; };
+  if (config.hermes_unattended?.enabled !== true) return end('unattended_disabled');
+  if (typeof config.hermes_inbox !== 'string' || typeof config.hermes_outbox !== 'string') return end('not_connected');
+  if (!sudoCheck()) return end('sudo_not_configured');
+  const r = await runWork({ store, config, sys: (makeSys ?? macSys)({ store, log: () => {}, outbox: config.hermes_outbox, unattended: true }), taskId: a.task, unattended: true, log: () => {} });
+  const code = r.code === 'unattended_refused' ? 'unattended_refused' : r.code;
+  // 結果は次の 5 分の回の push が依頼元へ返す（cycle の最後の段）。単独で呼んだ時も同じ（ここでは通信しない）
+  return end(code, r.task_id);
+}
+
+export async function main(argv, { out = (s) => console.log(s), err = (s) => console.error(s), isTTY = Boolean(process.stdin.isTTY && process.stdout.isTTY), sudoValidate = () => spawnSync('/usr/bin/sudo', ['-v'], { stdio: 'inherit' }).status === 0, ask = null, makeSys = null, sudoCheck = () => sudoProbe() } = {}) {
   let a;
   try { a = parse(argv); } catch (e) { err(e.message); return 2; }
   const dir = path.resolve(a.store ?? DEFAULT_STORE);
@@ -495,6 +526,7 @@ export async function main(argv, { out = (s) => console.log(s), err = (s) => con
     return j ? 0 : 1;
   }
   if (process.getuid?.() === 0) { err('sudo を付けずに実行する（中で hermes の分だけ sudo する）'); return 2; }
+  if (a.unattended) return unattendedRun({ a, store, config, out, makeSys, sudoCheck });
   if (a.approve) { const n = await approveHermesTasks({ store, out, isTTY }); if (n) out(`承認 ${n} 件`); }
   await deliver({ store, configPath, out });
   // sudo の password は排他を取る前に（入力を待つ間に排他を長く持たない・2026-11-13 監査 F6）

@@ -19,6 +19,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { appendFileSync, chmodSync, closeSync, constants, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeSync, fstatSync } from 'node:fs';
 import path from 'node:path';
+import { approvalNotice } from './approval-card.mjs';
 import { BUSINESS_RE, isHint } from './envelope.mjs';
 import { nextStepOf } from './next-step.mjs';
 import { openPlain, readJsonSafe, readSmallFile } from './safe-read.mjs';
@@ -46,11 +47,12 @@ const NEXT_STATES = new Set(['failed', 'blocked', 'stopped', 'expired', 'rejecte
 const TRANSITIONS = Object.freeze({
   received: ['awaiting_approval', 'queued', 'blocked', 'rejected'],
   awaiting_approval: ['queued', 'rejected', 'expired'],
-  queued: ['running', 'awaiting_approval', 'blocked', 'stopped', 'failed', 'expired'],
+  queued: ['running', 'awaiting_approval', 'rejected', 'blocked', 'stopped', 'failed', 'expired'],
   running: ['succeeded', 'retry_wait', 'failed', 'stopped', 'queued'],
   retry_wait: ['running', 'queued', 'awaiting_approval', 'blocked', 'stopped', 'failed'],
   stopped: ['failed'], // Human の dismiss だけ（approval.dismiss）。再実行はしない
 });
+const approvalExtra = (task) => { const a = approvalNotice(task); return a ? { approval: a } : {}; };
 const ZERO = '0'.repeat(64);
 const sha = (s) => createHash('sha256').update(s, 'utf8').digest('hex');
 
@@ -429,11 +431,28 @@ export function openStore(dir, { now = () => Date.now(), lockHooks } = {}) {
     },
 
     // ─── outbox（依頼元＝人以外へ返す）───
+    /**
+     * 確認カードでの承認の結果を依頼元へ（2026-12-18）。error＝承認を断った理由のコード（task は承認待ちのまま・カードもそのまま返す）。
+     * 無ければ「承認された」（queued）。板は新しい updated_at が勝つ＝実行の結果（succeeded）が来るまで状態を見せる
+     */
+    approvalNotice(task, { error = null } = {}, at = now()) {
+      if (task.source === HUMAN_SOURCE) return null;
+      if (error !== null && !/^[a-z0-9_]{1,48}$/.test(String(error))) return null;
+      let state = task.state;
+      let body;
+      if (error !== null && state !== 'awaiting_approval' && state !== 'queued') return null; // 終わった・走っている task の file（結果）を上書きしない
+      if (error !== null && state === 'queued') body = { task_id: task.task_id, state, intent: task.intent, approval: { decision: 'approved', via: task.approval?.via ?? 'terminal' }, approval_error: error };
+      else if (error !== null) body = { task_id: task.task_id, state, intent: task.intent, next: nextStepOf(task.error?.code, state), ...approvalExtra(task), approval_error: error };
+      else { state = 'queued'; body = { task_id: task.task_id, state, intent: task.intent, approval: { decision: 'approved', via: task.approval?.via ?? 'terminal', note: 'Approved by the human. It runs on the next pass (normally within 5 minutes); call get_task_status again.' } }; }
+      const file = p('outbox', `${sha(`${task.source}|${task.idempotency_key}|${state}`)}.json`);
+      writeAtomic(file, `${JSON.stringify({ task_ref: task.idempotency_key, source: task.source, channel: task.channel, business: task.business, state, updated_at: at, body: JSON.stringify(body) })}\n`);
+      return file;
+    },
     _outbox(task, at) {
       if (task.source === HUMAN_SOURCE || !OUTBOX_STATES.has(task.state)) return null;
       // 失敗・承認待ちの知らせには「次にやること」の決まった文（2026-11-24・next-step.mjs）。依頼元は get_task_status 1 回で、誰が何をするか・出し直してよいかが分かる
       const next = NEXT_STATES.has(task.state) ? { next: nextStepOf(task.error?.code, task.state) } : {};
-      const make = (withResult) => JSON.stringify({ task_id: task.task_id, state: task.state, intent: task.intent, ...(task.error?.code && task.state !== 'succeeded' ? { code: task.error.code, ...(isHint(task.error.hint) ? { hint: task.error.hint } : {}) } : {}), ...next, ...(withResult && task.state === 'succeeded' ? { result: task.result } : { ...(task.state === 'succeeded' ? { result_truncated: true } : {}) }) });
+      const make = (withResult) => JSON.stringify({ task_id: task.task_id, state: task.state, intent: task.intent, ...(task.error?.code && task.state !== 'succeeded' ? { code: task.error.code, ...(isHint(task.error.hint) ? { hint: task.error.hint } : {}) } : {}), ...next, ...(task.state === 'awaiting_approval' ? approvalExtra(task) : {}), ...(withResult && task.state === 'succeeded' ? { result: task.result } : { ...(task.state === 'succeeded' ? { result_truncated: true } : {}) }) });
       let body = make(true);
       if (Buffer.byteLength(body, 'utf8') > MAX_BODY_BYTES) body = make(false);
       const file = p('outbox', `${sha(`${task.source}|${task.idempotency_key}|${task.state}`)}.json`);

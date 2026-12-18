@@ -126,7 +126,7 @@ export function recoverInterrupted(store, { at, ownLock = false, tasks = (id) =>
  * Hermes の状態が waiting のもの（retry なら taskId を指定した RETRYABLE のもの）・outbox にまだ結果の file が無いもの。古い順。
  * 戻り値：{ task } か { code }（nothing・not_found・not_hermes_task・not_delivered・already_final・not_retryable・retry_limit・result_waiting）
  */
-export function selectNext(store, { inbox, outbox, taskId = null, retry = false, exists }) {
+export function selectNext(store, { inbox, outbox, taskId = null, retry = false, exists, skip = null }) {
   const has = exists ?? existsSync;
   const check = (id, again) => {
     const task = store.readTask(id);
@@ -152,11 +152,14 @@ export function selectNext(store, { inbox, outbox, taskId = null, retry = false,
   }
   let names = [];
   try { names = readdirSync(inbox).filter((f) => f.endsWith('.json') && TASK_ID_RE.test(f.slice(0, -5))).sort(); } catch { return { code: 'inbox_unreadable' }; }
+  let skipped = 0;
   for (const f of names) {
     const r = check(f.slice(0, -5), false); // 自動で選ぶのは waiting だけ（やり直しは id を指定して --retry）
+    // skip（2026-12-18・無人の実行）：承認が古い等で選ばない task。選ばずに数だけ返す（黙って実行しない・後ろの有効な 1 件は塞がない）
+    if (r.task && skip?.(r.task)) { skipped += 1; continue; }
     if (r.task) return r;
   }
-  return { code: 'nothing' };
+  return skipped ? { code: 'nothing', skipped } : { code: 'nothing' };
 }
 
 /** 一覧（Human の確認用・runtime の要約用）。値は出さない */

@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "deny": [
+      "mcp__claude_ai_E-nexus_MCP__approve_task",
+      "mcp__claude_ai_E-nexus_MCP__reject_task"
+    ]
+  }
+}

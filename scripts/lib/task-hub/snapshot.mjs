@@ -15,6 +15,7 @@ import { readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { HANDLERS } from './handlers.mjs';
 import { freshness as vaultFreshness } from '../vault/reader.mjs';
+import { approvalNotice } from './approval-card.mjs';
 import { MAX_BODY_BYTES } from './wire.mjs';
 
 export const SNAPSHOT_REF_PREFIX = 'snapshot.';
@@ -64,7 +65,7 @@ export function capabilitiesFor(policy, source, business) {
   for (const intent of list) {
     const r = policy.reach({ source, business, intent });
     if (!r.ok || r.class === 'forbidden') continue;
-    const runs = r.class === 'auto' ? 'automatically' : r.class === 'ai_check' ? 'automatically_if_checks_pass' : 'after_human_approval_on_the_mac';
+    const runs = r.class === 'auto' ? 'automatically' : r.class === 'ai_check' ? 'automatically_if_checks_pass' : 'after_human_approval';
     out.push({ intent, runs, ...(policy.entry(intent)?.usage ? { usage: policy.entry(intent).usage } : {}) });
   }
   return out;
@@ -122,6 +123,8 @@ function fit(body) {
   const ok = () => Buffer.byteLength(JSON.stringify(body), 'utf8') <= BODY_LIMIT;
   if (ok()) return JSON.stringify(body);
   if (body.capabilities) for (const c of body.capabilities) delete c.usage; // 呼び方の文は result.hint でも返る
+  if (ok()) return JSON.stringify(body);
+  if (body.tasks) for (const k of Object.keys(body.tasks)) if (Array.isArray(body.tasks[k]?.items)) for (const it of body.tasks[k].items) delete it.approval; // 確認カードは usage の次に落とす（get_task_status で読める）
   if (ok()) return JSON.stringify(body);
   if (body.tasks) for (const k of Object.keys(body.tasks)) if (Array.isArray(body.tasks[k]?.items)) { body.tasks[k].items = body.tasks[k].items.slice(0, 3); body.tasks[k].items_truncated = true; }
   if (ok()) return JSON.stringify(body);
@@ -198,6 +201,15 @@ export async function buildSnapshots({ store, config, policy, now = Date.now(), 
         body.tasks = {};
         for (const [view, limit] of [['recent', 10], ['awaiting_approval', 10], ['failed', 5], ['hermes', 5]]) {
           try { body.tasks[view] = runHandler('task.status', { ...ctx, params: { view, limit } }); } catch { body.tasks[view] = { available: false }; }
+        }
+        // 承認待ちの一覧にも確認カード（2026-12-18）：先頭の 3 件・合計 5000 byte までに入る物だけ（本文の上限に収める。それでも収まらなければ fit() が capabilities の usage の次にカードを全部落とす）。get_task_status の result.approval と同じ文
+        let cardBytes = 0;
+        for (const it of (body.tasks.awaiting_approval?.items ?? []).slice(0, 3)) {
+          try {
+            const t = store.findByKey(source, it.task_ref);
+            const a = t && t.business === business ? approvalNotice(t, policy.catalog) : null;
+            if (a && cardBytes + Buffer.byteLength(JSON.stringify(a), 'utf8') <= 5000) { it.approval = a; cardBytes += Buffer.byteLength(JSON.stringify(a), 'utf8'); } // 入る物だけ（本文の上限 16 KiB を守る）。足りなければ get_task_status の result.approval を使う
+          } catch { /* 無くても一覧は返す */ }
         }
       }
       if (!body.runtime && !body.tasks) continue; // 読める物が無い依頼元・business は置かない

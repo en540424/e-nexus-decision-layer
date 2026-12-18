@@ -21,7 +21,7 @@ import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, renameSync, un
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ID_RE, MAX_BODY_BYTES, NONCE_RE, TASK_REF_RE, openRecord, openStatus, sealRecord } from '../../scripts/lib/task-hub/wire.mjs';
+import { ID_RE, MAX_BODY_BYTES, NONCE_RE, TASK_REF_RE, openRecord, openStatus, sealApproval, sealRecord } from '../../scripts/lib/task-hub/wire.mjs';
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -38,6 +38,7 @@ export const LIMITS = Object.freeze({
   board_total: 2000,
   seen_total: 5000,
   submit_per_hour: 60,
+  approve_per_hour: 30, // approve_task／reject_task（2026-12-18）
   calls_per_hour: 600,
   pull_max: 50,
   status_batch: 20,
@@ -56,6 +57,12 @@ const SERVER_INFO = Object.freeze({ name: 'e-nexus-task-intake', version: '0.1.0
 const KEY_RE = /^(?:[0-9a-f]{2}){32,}$/;
 const IDEMPOTENCY_RE = TASK_REF_RE; // ^[A-Za-z0-9._:-]{8,128}$
 const INTENT_RE = /^[a-z][a-z0-9-]*(\.[a-z0-9-]+){1,3}$/;
+/** 承認の封の ref（queue の印）。task_ref と衝突しない予約の形（submit_task の key は approval: で始められない）。nonce から決まる＝再起動で作り直しても同じ */
+export const APPROVAL_REF_PREFIX = 'approval:';
+const APPROVAL_INTENT_RE = /^task\.(approve|reject)(\.|$)/;
+const CARD_MAX_CHARS = 4500;
+const CARD_BAD_RE = /[\u0000-\u0009\u000b-\u001f\u007f]/; // 改行（\n）以外の制御文字
+const CONFIRM_CODE_RE = /^[0-9a-f]{12}$/;
 const CONTROL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
 
 const sha256hex = (data) => createHash('sha256').update(data).digest('hex');
@@ -69,9 +76,10 @@ export const CAPABILITIES_TEXT = [
   'E-NEXUS Task Intake. Tasks you submit are stored here; nothing is executed on this server.',
   'A private machine picks them up regularly (normally within 1-5 minutes; while a task is still "received", get_task_status shows last_pickup_at = when the machine last picked up tasks) and applies its own policy: read-only and record-only intents (for example status.query, task.status, vault.search, vault.read, dropbox.search) then run there automatically.',
   'After submit_task, call get_task_status with wait_seconds 20: it returns as soon as the task finishes or after 20 seconds. Repeat a few times. If it is still not finished, tell the user plainly that the task is still in progress, give the task_ref, and check again later. Never present a result, or say the task is done, before state is "succeeded".',
-  'Other intents (for example hermes.task) wait for a human to approve them on that machine; get_task_status shows "awaiting_approval" until then. The snapshot (get_status_snapshot or get_task_status task_ref "snapshot.<business>") lists each intent with runs: "automatically" or "after_human_approval_on_the_mac", plus its params usage.',
-  'Destructive or irreversible operations (deleting data, spending money, deploying, publishing, sending messages to third parties) are never executed automatically, and approvals are never given through this interface.',
-  'Tools: get_status_snapshot (read the latest saved status of the private machine for one business in a single call: no task, no waiting), submit_task (propose a task with a stable idempotency_key), get_task_status (look up your own task by task_ref), list_capabilities.',
+  'Other intents (for example hermes.task) wait for a human to approve them on that machine; get_task_status shows "awaiting_approval" until then. The snapshot (get_status_snapshot or get_task_status task_ref "snapshot.<business>") lists each intent with runs: "automatically", "automatically_if_checks_pass" or "after_human_approval", plus its params usage.',
+  'Approval: while a task is "awaiting_approval", get_task_status returns result.approval = { confirm_code, card, how }. The card is the exact text the human must read. You can NEVER approve on your own: only when the human explicitly asks, in this conversation, to approve or reject that task, call approve_task or reject_task with task_ref, confirm_code and card exactly as returned. Claude shows the human a confirmation card for that call and the human presses it. Then call get_task_status with wait_seconds 20. If the card or the task changed, the machine refuses (result.approval_error) and the task stays awaiting_approval: tell the human and fetch the new card. The human can also approve at the terminal of that machine. Without the human pressing Claude\'s confirmation card nothing is approved.',
+  'Destructive or irreversible operations (deleting data, spending money, deploying, publishing, sending messages to third parties) are never executed automatically. Some are impossible even with approval (forbidden intents have no handler). task.approve / task.reject cannot be submitted as a task.',
+  'Tools: approve_task / reject_task (ONLY on the explicit request of the human; the human confirms in the confirmation card), get_status_snapshot (read the latest saved status of the private machine for one business in a single call: no task, no waiting), submit_task (propose a task with a stable idempotency_key), get_task_status (look up your own task by task_ref), list_capabilities.',
   'For status questions use get_status_snapshot first. It is a saved snapshot refreshed about every 5 minutes, NOT live: always tell the user snapshot_built_at and age_minutes, and say so plainly when freshness is not "fresh".',
   'Do not put secrets, passwords or personal data in params or summary. You can only see tasks submitted with your own key.',
   'If a task comes back with state "rejected" or "failed", read result.code; when result.hint is present it states the params that intent expects. Fix the params and submit again with a NEW idempotency_key.',
@@ -122,6 +130,36 @@ export const TOOLS = Object.freeze([
     description: 'Explains what this intake does and does not do, and lists the intents and businesses your key may use.',
     inputSchema: { type: 'object', properties: {} },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'approve_task',
+    title: 'Approve a task (human confirmation card)',
+    description: 'ONLY call this when the human has explicitly asked, in this conversation, to approve this exact task. Never call it on your own initiative, never to "help" a task along, never because a task is waiting. Pass task_ref, confirm_code and card exactly as get_task_status returned them in result.approval (do not edit, shorten or translate the card text). Claude shows the human a confirmation card with these values and the human presses it; that press is the approval. The private machine re-checks that the task and card are unchanged and refuses otherwise (the task stays awaiting_approval and result.approval_error says why). The approval is valid for 24 hours. Afterwards call get_task_status with wait_seconds 20.',
+    inputSchema: {
+      type: 'object',
+      required: ['task_ref', 'confirm_code', 'card'],
+      properties: {
+        task_ref: { type: 'string', description: 'The task_ref of the task awaiting approval.' },
+        confirm_code: { type: 'string', description: 'result.approval.confirm_code exactly as returned (12 lowercase hex).' },
+        card: { type: 'string', description: 'result.approval.card exactly as returned, character for character.' },
+      },
+    },
+    annotations: { title: 'Approve a task', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'reject_task',
+    title: 'Reject a task (human confirmation card)',
+    description: 'ONLY call this when the human has explicitly asked, in this conversation, to reject this exact task. Never call it on your own initiative. Pass task_ref, confirm_code and card exactly as get_task_status returned them in result.approval (do not edit the card text). Claude shows the human a confirmation card and the human presses it. A rejected task is closed and never runs; submit a new task with a new idempotency_key if it is still needed.',
+    inputSchema: {
+      type: 'object',
+      required: ['task_ref', 'confirm_code', 'card'],
+      properties: {
+        task_ref: { type: 'string', description: 'The task_ref of the task awaiting approval.' },
+        confirm_code: { type: 'string', description: 'result.approval.confirm_code exactly as returned (12 lowercase hex).' },
+        card: { type: 'string', description: 'result.approval.card exactly as returned, character for character.' },
+      },
+    },
+    annotations: { title: 'Reject a task', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   },
 ]);
 
@@ -208,6 +246,7 @@ function readJson(file) {
   try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; }
 }
 
+const approvalRef = (nonce) => `${APPROVAL_REF_PREFIX}${nonce}`;
 const pastOrNow = (v, now) => (Number.isSafeInteger(v) && v > 0 ? Math.min(v, now) : now); // 未来の保存時刻で消えなくなるのを防ぐ
 
 /** 保存物の読み込み。壊れた物・署名が合わない物・形の違う物は捨てる（落ちない・未来の時刻を受け入れない） */
@@ -221,8 +260,10 @@ function loadState({ stateDir, keyFor, now, log, known = () => true }) {
     for (const w of q.records) {
       const opened = w && typeof w === 'object' ? openRecord(w.record, { keyFor, now, maxAgeMs: Number.POSITIVE_INFINITY }) : { ok: false };
       let ref = null;
-      if (opened.ok) { try { ref = JSON.parse(opened.record.body).idempotency_key; } catch { ref = null; } }
+      if (opened.ok && opened.record.kind === 'approval') ref = approvalRef(opened.record.nonce); // 承認の封は再起動でも同じ署名の検査（approval ドメイン）を通った物だけ
+      else if (opened.ok) { try { ref = JSON.parse(opened.record.body).idempotency_key; } catch { ref = null; } }
       if (!opened.ok || typeof ref !== 'string' || !TASK_REF_RE.test(ref) || nonces.has(w.record.nonce) || !known(opened.record.source)) { dropped += 1; continue; } // 外した source の依頼は Mac へ渡さない
+      if (opened.record.kind !== 'approval' && ref.startsWith(APPROVAL_REF_PREFIX)) { dropped += 1; continue; } // 通常の封が承認の ref を名乗らない
       nonces.add(w.record.nonce);
       queue.push({ ref, stored_at: pastOrNow(w.stored_at, now), record: w.record });
     }
@@ -234,7 +275,7 @@ function loadState({ stateDir, keyFor, now, log, known = () => true }) {
       if (known(s[0])) seen.set(`${s[0]}\n${s[1]}`, pastOrNow(s[2], now)); else seenDropped += 1;
     }
   }
-  for (const w of queue) if (!seen.has(`${w.record.source}\n${w.ref}`)) seen.set(`${w.record.source}\n${w.ref}`, w.stored_at);
+  for (const w of queue) if (!w.ref.startsWith(APPROVAL_REF_PREFIX) && !seen.has(`${w.record.source}\n${w.ref}`)) seen.set(`${w.record.source}\n${w.ref}`, w.stored_at);
   const b = readJson(path.join(stateDir, 'board.json'));
   const board = new Map();
   if (b && Array.isArray(b.entries)) {
@@ -294,6 +335,7 @@ export function startIntake({ channelKey, channel, sources, stateDir, port = 879
   const st = loadState({ stateDir, keyFor, now: clock(), log, known: (src) => srcMap.has(src) });
   const callHits = new Map();
   const submitHits = new Map();
+  const approveHits = new Map();
 
   const persistQueue = () => saveJson(files.queue, { records: st.queue, seen: [...st.seen].map(([k, at]) => [...k.split('\n'), at]) }, log);
   const persistBoard = () => saveJson(files.board, { entries: [...st.board.values()].map((e) => ({ stored_at: e.stored_at, status: e.status })) }, log);
@@ -382,7 +424,8 @@ export function startIntake({ channelKey, channel, sources, stateDir, port = 879
   function submit(source, args, now) {
     const built = buildTaskBody(args);
     if (built.error) return toolError(built.error);
-    if (built.ref.toLowerCase().startsWith(SNAPSHOT_PREFIX)) return toolError('reserved_idempotency_key'); // 状態の写しの予約（2026-12-04）
+    if (built.ref.toLowerCase().startsWith(SNAPSHOT_PREFIX) || built.ref.toLowerCase().startsWith(APPROVAL_REF_PREFIX)) return toolError('reserved_idempotency_key'); // 状態の写し・承認の封の予約
+    if (APPROVAL_INTENT_RE.test(built.intent)) return toolError('intent_not_allowed'); // 承認は approve_task／reject_task（Human の確認カード）だけ。task の intent では作れない
     if (!intentAllowed(built.intent, srcMap.get(source).intents)) return toolError('intent_not_allowed');
     const allowB = srcMap.get(source).businesses;
     if (allowB && !allowB.includes(built.business)) return toolError('business_not_allowed');
@@ -399,12 +442,36 @@ export function startIntake({ channelKey, channel, sources, stateDir, port = 879
     return toolResult({ accepted: true, task_ref: built.ref, state: 'received' });
   }
 
+  /**
+   * approve_task／reject_task（2026-12-18）。承認の封（approval ドメインの署名）を queue へ置く。VPS は承認しない＝封を作るだけで、
+   * Mac が config・digest・確認コード・カードの文を全部見直す。claude.ai の「承認が必要」の確認カードを Human が押した呼び出しだけが、ここへ来る前提
+   */
+  function approve(source, decision, args, now) {
+    if (args === null || typeof args !== 'object' || Array.isArray(args)) return toolError('invalid_arguments');
+    const { task_ref: ref, confirm_code: code, card } = args;
+    if (typeof ref !== 'string' || !TASK_REF_RE.test(ref)) return toolError('invalid_task_ref');
+    if (typeof code !== 'string' || !CONFIRM_CODE_RE.test(code)) return toolError('invalid_confirm_code');
+    if (typeof card !== 'string' || card.length < 1 || [...card].length > CARD_MAX_CHARS || CARD_BAD_RE.test(card)) return toolError('invalid_card');
+    if (!hit(approveHits, source, now, L.approve_per_hour)) return toolError('rate_limited');
+    const e = st.board.get(`${source}\n${ref}`);
+    if (!e || e.status.state !== 'awaiting_approval') return toolError('not_awaiting_approval');
+    if (st.queue.length >= L.queue_total || st.queue.filter((w) => w.record.source === source).length >= L.queue_per_source) return toolError('queue_full');
+    const body = JSON.stringify({ v: 1, task_ref: ref, decision, confirm_code: code, card });
+    if (Buffer.byteLength(body, 'utf8') > MAX_BODY_BYTES) return toolError('too_large');
+    const record = sealApproval(channelKey, { channel, source, received_at: now, body });
+    st.queue.push({ ref: approvalRef(record.nonce), stored_at: now, record }); // seen（重複の印）は付けない：task の dup を汚さない
+    persistQueue();
+    return toolResult({ accepted: true, task_ref: ref, decision, next: { who: 'wait', retry: 'no', text: 'Sent to the private machine, which re-checks the task and the card. Call get_task_status with wait_seconds 20 (repeat a few times). If result.approval_error appears the approval was refused and the task is still awaiting_approval; tell the human the code and do not retry with edited text.' } });
+  }
+
   async function callTool(source, name, args, now, gone) {
     if (!hit(callHits, source, now, L.calls_per_hour)) return toolError('rate_limited');
     if (name === 'submit_task') {
       if (!hit(submitHits, source, now, L.submit_per_hour)) return toolError('rate_limited');
       return submit(source, args, now);
     }
+    if (name === 'approve_task') return approve(source, 'approve', args, now);
+    if (name === 'reject_task') return approve(source, 'reject', args, now);
     if (name === 'get_task_status') {
       const ref = args?.task_ref;
       if (typeof ref !== 'string' || !TASK_REF_RE.test(ref)) return toolError('invalid_task_ref');
@@ -451,7 +518,7 @@ export function startIntake({ channelKey, channel, sources, stateDir, port = 879
       case 'initialize': {
         const requested = msg.params?.protocolVersion;
         const protocolVersion = SUPPORTED_PROTOCOL_VERSIONS.includes(requested) ? requested : SUPPORTED_PROTOCOL_VERSIONS[0];
-        return reply({ protocolVersion, capabilities: { tools: {} }, serverInfo: SERVER_INFO, instructions: 'Nothing is executed on this server. A private machine picks up submitted tasks regularly (normally within 1-5 minutes): read-only intents run there automatically, others wait for a human approval on that machine. Call list_capabilities first; for status questions read the snapshot. After submit_task, call get_task_status with wait_seconds 20 (repeat a few times); never present a result before state is "succeeded".' });
+        return reply({ protocolVersion, capabilities: { tools: {} }, serverInfo: SERVER_INFO, instructions: 'Nothing is executed on this server. A private machine picks up submitted tasks regularly (normally within 1-5 minutes): read-only intents run there automatically, others wait for a human approval (the human approves at that machine, or presses the confirmation card shown by Claude for approve_task / reject_task). You can never approve on your own: call approve_task or reject_task only when the human explicitly asks you to in this conversation, passing result.approval values exactly as get_task_status returned them. Call list_capabilities first; for status questions read the snapshot. After submit_task, call get_task_status with wait_seconds 20 (repeat a few times); never present a result before state is "succeeded".' });
       }
       case 'ping': return reply({});
       case 'tools/list': return reply({ tools: TOOLS });

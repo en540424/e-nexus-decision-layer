@@ -1,0 +1,55 @@
+# ======================================================================================================================
+# 警告（先に読む）：この許可は強い。/bin/sh と /usr/bin/env は任意の引数を取る（sudoers では script の中身を縛れない）ので、
+#   この rule は「enexus の user で動く**どの process でも**（AI の session・拡張・他の script を含む）、hermes として**何でも**動かせる」と同じ強さになる。
+#   hermes の API の鍵の file（~hermes/.hermes/.env）を読むことも含む（鍵は hermes の権限で読める物＝sandbox の外から cat できる）。
+#   hermes は管理者ではなく root にはなれないが、鍵の持ち出し・hermes の home の書き換えができる。入れるかは Human が、この強さを承知して決める。
+# より安全な代案（B・後で作る）：root 所有（0755・hermes が書けない場所）の wrapper script を 1 つ作り、sudoers はその 1 つの絶対 path だけを許す
+#   （引数なし or 固定の subcommand だけ：preflight・run）。wrapper の中で固定の準備・確かめ・sandbox の起動だけを行い、任意の command は受け付けない。
+#   macSys の呼び方を作り直す作業（別の発注）。B ができるまでは、入れない（手動の run --paid-ok のまま）も正当な選択。
+# ======================================================================================================================
+# 提案（PROPOSAL）：Hermes の無人の実行のための sudoers drop-in（2026-12-18・docs/hermes-work.md §13）。**まだ入れていない。入れるのは Human だけ**
+# （/etc/sudoers.d は root の領域＝AI は書かない・sudo も使わない）。この file は名前に拡張子が付いている＝ /etc/sudoers.d にそのまま置いても読まれない（sudo は . を含む名前を無視する）。
+#
+# 何のためか
+#   scripts/hermes-work.mjs の macSys は、Hermes を hermes ユーザーとして動かすために `sudo -n -u hermes -H <command> ...` を使う（productionLayout の asUser）。
+#   今は Human が Terminal で sudo の password を打つ（run --paid-ok）。無人の実行（run --unattended・task-hub-cycle の hermes-auto）は password を聞けない＝
+#   「enexus が hermes としてだけ、下の command だけを、password なしで」許す。root にはなれない・hermes 以外のユーザーにもなれない。
+#
+# 対象の command（scripts/hermes-work.mjs の asHermes(...)・run(...) の呼び出しを全部数えた。絶対 path・実機の場所で確かめてから入れる＝ `ls -l` で在ること）
+#   /bin/test       権限の確かめ（inbox の読み・outbox・usage の dir の書き）
+#   /bin/mkdir      業務の home・cwd・空の folder（prepareWorkHome）・退避先（isolateLegacyProfile）
+#   /bin/chmod      業務の home の mode を 700 に直す
+#   /bin/rmdir      sandbox の確かめで作った probe の folder を消す
+#   /bin/rm         usage の file の片付け（rm -f）
+#   /bin/cat        usage の file を読む・sandbox の中から読めないことの確かめ（boxed の中）
+#   /usr/bin/grep   常駐の config.yaml の multiplex_profiles を読むだけ
+#   /usr/bin/pkill  時間切れ後に残った process の掃除（-KILL -f "run <token>"・hermes ユーザーの物だけ＝ sudo の先が hermes なので他の user には効かない）
+#   /usr/sbin/lsof  前の業務の home を開いた process が無いかの確かめ（+D）
+#   /bin/sh         **広い引数が要る**：`sh -c '<決まった script>' sh <path>` を hermes の権限で動かす（prepareWorkHome・isolateLegacyProfile・診断の読み）。
+#   /usr/bin/env    **広い引数が要る**：`env -i HOME=... HERMES_HOME=... /usr/bin/perl -e <LOADER> ... sandbox-exec ... <hermes>`（boxed）。
+#                   perl の loader が鍵（~hermes/.hermes/.env）を環境変数に入れ、sandbox-exec の中で Hermes を動かす＝引数に sandbox-exec の profile 等が入る。
+#
+# 正直な限界：/bin/sh と /usr/bin/env は引数を絞れない（sudoers で script の中身は縛れない）。つまりこの許可は
+#   「enexus が hermes ユーザーとして任意の command を動かせる」と同じ強さ。ただし hermes は管理者ではなく（root・enexus の file には触れない・§12 の境界の確かめが毎回在る）、
+#   enexus の user で動く process だけがこの許可を使える。それでも許す範囲を広げる許可＝入れる前に Human が判断する（入れない選択でも今の手動の run --paid-ok は変わらない）。
+#   引数を絞る代案：hermes ユーザー側に専用の wrapper（root 所有・755）を置き、その 1 つだけを許す。ただし macSys の呼び方を作り直す作業になる（別の発注）。
+#
+# `sudo -v` は使わない（2026-12-18）：-v は enexus 自身の sudo の timestamp を更新する。verifypw=any のような設定で -v を password なしにすると、
+#   無人の実行のたびに enexus の管理者（root）の sudo が password なしになりうる＝enexus の process（AI の session を含む）が root になれる。だから無人の実行は
+#   `sudo -n -u hermes -H /bin/test -d /`（下の NOPASSWD の list に在る hermes としての無害な command）で確かめ、Defaults の行は入れない（verifypw は触らない）。
+#   無人の経路は常に `sudo -n -u hermes …` だけ（-v も、-u hermes の無い sudo も呼ばない・tests/hermes-unattended-20261218.test.mjs が固定）。
+#
+# 入れる手順（Human・Terminal）
+#   1. cp deploy/macos/sudoers-e-nexus-hermes.PROPOSAL /tmp/e-nexus-hermes.sudoers      （このコメントを含めて写してよい）
+#   2. sudo visudo -cf /tmp/e-nexus-hermes.sudoers                                      構文の確認（"parsed OK" が出ること。出なければ入れない）
+#   3. sudo install -m 0440 -o root -g wheel /tmp/e-nexus-hermes.sudoers /etc/sudoers.d/e-nexus-hermes
+#   4. sudo visudo -c                                                                   全体の確認
+#   5. sudo -n -u hermes -H /bin/test -d /; echo $?                                     0 なら通る（password なし）。root になれないことも: sudo -n /usr/bin/true; echo $?（0 でないこと）
+#   6. local config（store の config.json）に "hermes_unattended": { "enabled": true } を足す（Human が。0600 のまま）。足すまでは無人の実行は動かない（unattended_disabled）
+# 戻す手順（rollback）
+#   sudo rm /etc/sudoers.d/e-nexus-hermes   （file を消すだけ。これで無人の実行は sudo_not_configured で止まり、手動の run --paid-ok に戻る）
+#   止めるだけなら config の hermes_unattended.enabled を false か削除（sudoers はそのままでも無人の実行は動かない）
+#
+# --- ここから下が drop-in の本体 ---
+
+enexus ALL=(hermes) NOPASSWD: /bin/test, /bin/mkdir, /bin/chmod, /bin/rmdir, /bin/rm, /bin/cat, /bin/sh, /usr/bin/env, /usr/bin/grep, /usr/bin/pkill, /usr/sbin/lsof

@@ -1,6 +1,6 @@
 /**
  * Task Hub の handler（2026-11-09・MA-24）。ここにあるものだけが無人で走りうる。どれも「読む・自分の記録に書く」だけ。
- * process を起こさない・メールや予定を操作しない（そういう handler はそもそも無い。intents.json の handler: null の intent は承認されても blocked/no_handler）。
+ * process を起こさない（唯一の例外：claude.session.start〈2026-12-18・human_required＝Human の承認の後だけ・claude-session-handler.mjs〉）・メールや予定を操作しない（そういう handler はそもそも無い。intents.json の handler: null の intent は承認されても blocked/no_handler）。
  * 通信は Dropbox の業務の handler（business-handlers.mjs・2026-11-13）だけ：role ごとの資格情報（読みは書けない・書きは App folder の中だけ）と business ごとの許可フォルダ。
  *
  * handler の形：{ resumable, run({ task, store, config, signal, now }) → { result } }。result は JSON で 16 KiB まで。
@@ -23,6 +23,7 @@ import { VAULT_HANDLERS } from './vault-handlers.mjs';
 import { FILE_HANDLERS } from './file-handlers.mjs';
 import { GDRIVE_HANDLERS } from './gdrive-handlers.mjs';
 import { GDRIVE_ARTIFACT_HANDLERS } from './gdrive-artifact-handlers.mjs';
+import { CLAUDE_SESSION_HANDLER } from './claude-session-handler.mjs';
 import { hostMetrics } from '../host-metrics.mjs';
 
 export { fail, HandlerError };
@@ -337,6 +338,7 @@ export const HANDLERS = Object.freeze({
   'report.morning': { resumable: true, run: reportMorning }, // 読むだけ
   'note.record': { resumable: true, run: noteRecord }, // task_id で重複しない
   'hermes.task': { resumable: false, run: hermesTask }, // 外へ渡す：途中で止まったら二度書かない（Human が見る）
+  'claude.session.start': CLAUDE_SESSION_HANDLER, // 2026-12-18：承認の後だけ、Mac mini の Claude Code の新しい session を background で始める（権限は default・docs/claude-code-remote.md）
   ...BUSINESS_HANDLERS,
   ...VAULT_HANDLERS, // 2026-12-07：Vault を読むだけ（origin/master・config.vault の範囲）
   ...FILE_HANDLERS, // 2026-12-07：Mac の許可した folder を読む・AI 作業領域へ下書き（config.files の範囲）

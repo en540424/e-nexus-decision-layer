@@ -326,7 +326,8 @@ test('outbox：終わりと承認待ちを依頼元へ（key|state で 1 file・
   assert.deepEqual([o.task_ref, o.source, o.channel, o.business, o.state, o.updated_at], ['outbox-key-001', 'bot-front', 'chan-front', 'biz-a', 'awaiting_approval', NOW]);
   const body = JSON.parse(o.body);
   assert.deepEqual([body.task_id, body.state], [t.task_id, 'awaiting_approval']);
-  assert.ok(!o.body.includes('f'.repeat(12)), '確認コードを依頼元へ返さない');
+  assert.equal(body.approval.confirm_code, 'f'.repeat(12), '2026-12-18：確認コード（中身の指紋）はカードとして返す');
+  assert.ok(body.approval.card.includes(t.content_digest), 'カードに digest の全部');
   assert.ok(Buffer.byteLength(o.body) <= 16 * 1024);
   await submit(env, { intent: 'note.record', params: { text: 'local' } });
   assert.equal(env.store.listOutbox().length, 1, 'human-cli の依頼は outbox に書かない');

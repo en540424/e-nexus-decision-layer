@@ -85,14 +85,14 @@ test('MCP：initialize・notifications/initialized・ping・tools/list・tools/c
     assert.equal(await note.text(), '');
     assert.deepEqual((await rpc(env, BOT_A, 'ping')).json.result, {});
     const list = (await rpc(env, BOT_A, 'tools/list')).json.result.tools;
-    assert.deepEqual(list.map((t) => t.name).sort(), ['get_status_snapshot', 'get_task_status', 'list_capabilities', 'submit_task']); // 2026-12-04：状態の写し（読むだけ）を足した
+    assert.deepEqual(list.map((t) => t.name).sort(), ['approve_task', 'get_status_snapshot', 'get_task_status', 'list_capabilities', 'reject_task', 'submit_task']); // 2026-12-04：状態の写し（読むだけ）を足した
     for (const t of list) assert.equal(t.inputSchema.type, 'object');
     const cap = (await rpc(env, BOT_A, 'tools/call', { name: 'list_capabilities', arguments: {} })).json.result;
     // 2026-12-07：「全部が提案だけ」ではなく実際の動き（読むだけの intent は Mac で自動・他は Mac で Human の承認）を書く
     assert.match(cap.content[0].text, /nothing is executed on this server/i);
     assert.match(cap.content[0].text, /run there automatically/i);
     assert.match(cap.content[0].text, /wait for a human to approve them on that machine/i);
-    assert.match(cap.content[0].text, /never executed automatically, and approvals are never given through this interface/i);
+    assert.match(cap.content[0].text, /You can NEVER approve on your own.*never executed automatically/is);
     assert.doesNotMatch(list.find((t) => t.name === 'submit_task').description, /never executed automatically/i);
     assert.equal((await rpc(env, BOT_A, 'nope')).json.error.code, -32601);
     assert.equal((await rpc(env, BOT_A, 'tools/call', { name: 'delete_everything' })).json.error.code, -32602);
