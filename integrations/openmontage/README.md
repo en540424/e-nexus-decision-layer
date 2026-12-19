@@ -149,12 +149,12 @@ asset request（OpenMontage workflow が組む構造情報。`tool.estimate_cost
 ## 演出の推薦を受ける：editorial-choice（2026-12-18・MA-29 Gate 10）
 
 `enexus_openmontage_editorial.py` は、OpenMontage が手元で絞った最大3つの演出候補（`id` は手元の ID、`kind` は固定の種類）とショットの条件を受け、
-候補を `option_a`〜`option_c` の slot に置いて `editorial-choice` を呼ぶ。Gateway へ送るのは条件と候補の種類だけで、手元 ID・ファイル名・パスは送らない。
+候補を `option_a`〜`option_c` の slot に置いて `editorial-choice` を呼ぶ。Gateway へ送るのは、ショットの条件（求める役割と雰囲気・背景の明るさなど）と、候補の種類・状態・合う背景・使う条件・役割・雰囲気・色・動きの強さだけで、どれも固定の値。自由文・手元 ID・素材名・ファイル名・パスは送らない（2026-12-19 に欄を追加）。背景の明るさが分からないショットは Human へ上がる。「条件付き」なのに条件が無い候補や、知らない条件の名前は、呼ぶ前に止める。
 戻った slot を同じ候補集合の手元 ID へ戻し（`candidate_id`）、集合の指紋 `candidate_set_sha256` を添える（受け手は照合しない。推薦を当てはめる側が、当てはめる候補集合の指紋と比べる）。`candidates` が無い・リストでないときは止める（候補が無いなら `[]` を明示する）。渡していない slot・`review`・確信が低い判定・取得できない判定は `action: human-review`。
 どの結果も編集・公開・ネットワーク・支出の許可ではない（`grants: none`）。
 
 ```text
-python enexus_openmontage_editorial.py < shot.json   # shot = {shot_role, viewer_effect, source_quality, readability, rights, candidate_credit_state, candidates:[{id, kind}]}
+python enexus_openmontage_editorial.py < shot.json   # shot = {shot_role, viewer_effect, wanted_role, wanted_mood, background_brightness, source_quality, readability, rights, candidate_credit_state, candidates:[{id, kind, state, background, conditions, roles, moods, colours, motion}]}
 ```
 
 ## 守ること

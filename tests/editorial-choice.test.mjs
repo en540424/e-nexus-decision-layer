@@ -27,11 +27,19 @@ const SELECTIONS = ['none', 'option_a', 'option_b', 'option_c', 'replace_source'
 
 /** どのルールにも当たらない普通のショット（元素材は使える・読みやすさは守られている・権利確認済み・手元だけ）→ Jev へ */
 function baseInput(extra = {}) {
-  return {
-    shot_role: 'proof', viewer_effect: 'clarity', source_quality: 'viable', readability: 'protected',
+  const input = {
+    wanted_role: 'title', wanted_mood: 'luxury', background_brightness: 'dark', shot_role: 'proof', viewer_effect: 'clarity', source_quality: 'viable', readability: 'protected',
     rights: 'checked', candidate_credit_state: 'local-only', option_count: 2,
     option_a: 'readable-type-proof', option_b: 'transition-preview', option_c: null, ...extra,
   };
+  // 候補の細目は、埋まっている slot にだけ付く（extra で上書きできる）
+  for (const slot of ['option_a', 'option_b', 'option_c']) {
+    const filled = input[slot] !== null;
+    for (const [k, v] of Object.entries({ state: 'usable', background: 'suits-dark', conditions: [], roles: ['title'], moods: ['luxury'], colours: ['gold'], motion: 'small' })) {
+      if (!(`${slot}_${k}` in input)) input[`${slot}_${k}`] = filled ? v : null;
+    }
+  }
+  return input;
 }
 
 const req = (input, over = {}) => ({ contract_version: '1', decision_type: DT_ID, application_id: 'openmontage', project_id: 'openmontage', input, ...over });
@@ -86,6 +94,14 @@ test('input: closed, typed slots only; option_count must match the filled slots'
     baseInput({ option_a: { note: 'untyped metadata' } }),
     baseInput({ option_a: 'Flash_A.mov' }),
     baseInput({ rights: 'probably-fine' }),
+    baseInput({ background_brightness: 'night' }),
+    (({ background_brightness, ...rest }) => rest)(baseInput()),
+    baseInput({ option_a_state: null }),
+    baseInput({ option_a_conditions: null }),
+    baseInput({ option_a_conditions: ['英字専用'] }),
+    baseInput({ option_c_roles: ['title'] }),
+    baseInput({ wanted_role: '夜の場面に題字を出す' }),
+    baseInput({ option_a_moods: ['Flash_A.mov'] }),
     (({ rights, ...rest }) => rest)(baseInput()),
   ];
   for (const b of bad) assert.ok(validate(INPUT, b).length > 0, JSON.stringify(b));
@@ -111,6 +127,8 @@ test('rules: rights, credits, readability and source quality decide deterministi
     [{ source_quality: 'replace' }, 'replace_source'],
     [{ source_quality: 'uncertain' }, 'review'],
     [{ readability: 'keep-source-clear' }, 'none'],
+    [{ background_brightness: 'uncertain' }, 'review'],
+    [{ background_brightness: 'uncertain', readability: 'keep-source-clear' }, 'none'],
     // 矛盾：手元だけと言いながら契約サービスの生成案が候補にある（どの slot でも）
     [{ option_a: 'contracted-generation-proposal' }, 'review'],
     [{ option_b: 'contracted-generation-proposal' }, 'review'],
@@ -144,7 +162,8 @@ test('Jev input notes: every input enum value has a fixed English description; o
     /\b(has|have|is|are|was|been) (been )?(approved|authori[sz]ed|permitted)\b/i, /go ahead/i, /\bapproved\b/i];
   const texts = [];
   for (const [name, prop] of Object.entries(INPUT.properties)) {
-    if (!Array.isArray(prop.enum)) continue;
+    // 名前だけで意味が決まる一覧（役割・雰囲気・動き）は説明を持たない。意味を添える必要がある一覧は必ず持つ
+    if (!Array.isArray(prop.enum) || /^wanted_|_motion$/.test(name)) continue;
     for (const v of prop.enum) {
       if (v === null) continue;
       const text = prop['x-enum-descriptions']?.[v];
@@ -157,9 +176,12 @@ test('Jev input notes: every input enum value has a fixed English description; o
   // 3つの slot は同じ種類の一覧なので、説明も同じでなければならない（どの slot に置いたかで意味が変わらない）
   assert.deepEqual(INPUT.properties.option_b['x-enum-descriptions'], INPUT.properties.option_a['x-enum-descriptions']);
   assert.deepEqual(INPUT.properties.option_c['x-enum-descriptions'], INPUT.properties.option_a['x-enum-descriptions']);
+  for (const k of ['state', 'background', 'conditions', 'roles', 'moods', 'colours', 'motion']) {
+    for (const slot of ['option_b', 'option_c']) assert.deepEqual(INPUT.properties[`${slot}_${k}`], INPUT.properties[`option_a_${k}`], `${slot}_${k}`);
+  }
   const input = baseInput();
   const { request } = buildJevRequest({ decisionType: DT_ID, input, inputSchema: INPUT, outcomeSchema: OUTCOME, candidates: [] });
-  const expected = Object.fromEntries(Object.entries(input).filter(([, v]) => typeof v === 'string').map(([k, v]) => [k, INPUT.properties[k]['x-enum-descriptions'][v]]));
+  const expected = Object.fromEntries(Object.entries(input).filter(([k, v]) => typeof v === 'string' && INPUT.properties[k]['x-enum-descriptions']).map(([k, v]) => [k, INPUT.properties[k]['x-enum-descriptions'][v]]));
   assert.deepEqual(request.state.input_notes, expected);
   assert.ok(!('option_c' in request.state.input_notes), 'an empty slot adds no note');
   assert.deepEqual(request.state.input, baseInput(), 'input itself is passed unchanged');

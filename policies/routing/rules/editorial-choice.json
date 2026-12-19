@@ -1,5 +1,5 @@
 {
-  "$comment": "editorial-choice の Rules First（2026-12-18）。権利が不明・制限、クレジットが未確認・上限外、手元だけと言いながら契約サービスの生成案を含む（矛盾）、読みやすさが不明、元素材の品質が不明は review（Human）。元素材が弱ければ replace_source、元素材を見せるべきか候補が無ければ none。どれにも当たらなければ Jev へ（Jev が使えなければ human）。",
+  "$comment": "editorial-choice の Rules First（2026-12-18）。権利が不明・制限、クレジットが未確認・上限外、手元だけと言いながら契約サービスの生成案を含む（矛盾）、読みやすさが不明、元素材の品質が不明は review（Human）。元素材が弱ければ replace_source、元素材を見せるべきか候補が無ければ none。重ねる場面の明るさが分からなければ review（2026-12-19）。どれにも当たらなければ Jev へ（Jev が使えなければ human）。",
   "rules": [
     {
       "id": "hold-unclear-rights",
@@ -114,6 +114,16 @@
       "outcome": {
         "selection": "none",
         "human_review_required": false
+      }
+    },
+    {
+      "id": "hold-unknown-background",
+      "when": {
+        "background_brightness": "uncertain"
+      },
+      "outcome": {
+        "selection": "review",
+        "human_review_required": true
       }
     }
   ]

@@ -18,10 +18,14 @@ import enexus_openmontage_editorial as ed
 
 REPO = Path(__file__).resolve().parents[2]
 
-SHOT = {"shot_role": "proof", "viewer_effect": "clarity", "source_quality": "viable", "readability": "protected",
+SHOT = {"wanted_role": "decoration", "wanted_mood": "gorgeous", "background_brightness": "dark", "shot_role": "proof", "viewer_effect": "clarity", "source_quality": "viable", "readability": "protected",
         "rights": "checked", "candidate_credit_state": "local-only",
-        "candidates": [{"id": "vp:essential-overlays-570e64ed1c5a6b19", "kind": "transition-preview"},
-                       {"id": "om:title-card-07", "kind": "readable-type-proof"}]}
+        "candidates": [{"id": "vp:essential-overlays-570e64ed1c5a6b19", "kind": "transition-preview",
+                        "state": "usable", "background": "suits-dark", "conditions": [],
+                        "roles": ["decoration"], "moods": ["gorgeous"], "colours": ["gold"], "motion": "large"},
+                       {"id": "om:title-card-07", "kind": "readable-type-proof",
+                        "state": "conditional", "background": "suits-either", "conditions": ["latin-lettering-only"],
+                        "roles": ["title"], "moods": ["luxury"], "colours": ["silver"], "motion": "small"}]}
 
 
 def ok_envelope(outcome, tier="auto", **decision):
@@ -44,6 +48,40 @@ class RequestBuilderTest(unittest.TestCase):
         for c in SHOT["candidates"]:
             self.assertNotIn(c["id"], sent)
         self.assertEqual(len(digest), 64)
+
+    def test_background_state_and_conditions_reach_the_gateway(self):
+        data = ed.build_editorial_choice_request(SHOT)[0]["input"]
+        self.assertEqual(data["background_brightness"], "dark")
+        self.assertEqual((data["option_a_state"], data["option_a_background"], data["option_a_conditions"]), ("usable", "suits-dark", []))
+        self.assertEqual((data["option_b_state"], data["option_b_conditions"]), ("conditional", ["latin-lettering-only"]))
+        self.assertEqual((data["wanted_role"], data["wanted_mood"]), ("decoration", "gorgeous"))
+        self.assertEqual([data[f"option_b_{n}"] for n in ("roles", "moods", "colours", "motion")], [["title"], ["luxury"], ["silver"], "small"])
+        self.assertEqual([data[f"option_c_{n}"] for n in ed.DETAILS], [None] * 7)
+        bare = {"id": "a", "kind": "recorded-proof"}
+        data = ed.build_editorial_choice_request({**SHOT, "background_brightness": None, "candidates": [bare]})[0]["input"]
+        self.assertEqual((data["background_brightness"], data["option_a_state"], data["option_a_background"]), ("uncertain", "not-checked", "unknown"))
+
+    def test_a_lost_or_unknown_condition_stops_before_the_gateway(self):
+        first, second = SHOT["candidates"]
+        for changed in ({**second, "conditions": []}, {**second, "state": "usable"}, {**second, "conditions": ["英字専用"]},
+                        {**second, "conditions": "latin-lettering-only"}, {**second, "state": "使える"}, {**second, "background": "dark"},
+                        {**second, "roles": "title"}, {**second, "moods": ["Flash_A.mov"]}, {**second, "colours": None}, {**second, "motion": "大"}):
+            with self.assertRaises(ed.ShotError, msg=json.dumps(changed)):
+                ed.build_editorial_choice_request({**SHOT, "candidates": [first, changed]})
+        for wanted in ({"wanted_role": None}, {"wanted_role": "夜の神輿に光を重ねる"}, {"wanted_mood": "someone@example.com"}):
+            with self.assertRaises(ed.ShotError, msg=repr(wanted)):
+                ed.build_editorial_choice_request({**SHOT, **wanted})
+
+    def test_fixed_values_are_the_same_as_the_gateway_schema_and_no_free_text_is_accepted(self):
+        props = json.loads((REPO / "schemas/openmontage/editorial-choice.schema.json").read_text(encoding="utf-8"))["properties"]["input"]["properties"]
+        for field, allowed in ed.ENUMS.items():
+            self.assertEqual(set(props[field]["enum"]), set(allowed), field)
+        for name, allowed in {"conditions": ed.OPTION_CONDITIONS, "roles": ed.ROLES, "moods": ed.MOODS, "colours": ed.COLOURS}.items():
+            self.assertEqual(props[f"option_a_{name}"]["items"]["enum"], list(allowed), name)
+        for name, allowed in {"state": ed.OPTION_STATES, "background": ed.OPTION_BACKGROUNDS, "motion": ed.MOTIONS}.items():
+            self.assertEqual(props[f"option_a_{name}"]["enum"], [None, *allowed], name)
+        for field, prop in props.items():
+            self.assertTrue(field == "option_count" or "enum" in prop or "enum" in prop.get("items", {}), f"{field} accepts free text")
 
     def test_unsure_conditions_fall_to_the_review_side(self):
         request, _, _ = ed.build_editorial_choice_request({**SHOT, "rights": None, "readability": "maybe", "candidate_credit_state": 3})
@@ -146,6 +184,12 @@ class RealGatewayRoundTripTest(unittest.TestCase):
         self.assertEqual((i["selection"], i["action"]), ("review", "human-review"))
         row = json.loads(usage.read_text(encoding="utf-8").strip().splitlines()[-1])
         self.assertEqual(row["application_id"], "openmontage")
+
+    def test_unknown_background_is_held_without_network(self):
+        env, _ = self.env()
+        i, envelope = ed.decide({**SHOT, "background_brightness": None}, env=env)
+        self.assertEqual(envelope["decision"]["resolved_by"], "rules")
+        self.assertEqual(i["action"], "human-review")
 
     def test_keep_source_clear_is_decided_by_rules(self):
         env, _ = self.env()

@@ -1,7 +1,7 @@
 {
   "$id": "edl/openmontage/editorial-choice",
   "title": "OpenMontageEditorialChoice",
-  "description": "2026-12-18 OpenMontage MA-29 Gate 10。手元で絞った最大3つの演出（効果・制作方法）の中から、そのショットに使うものを型付きで推薦する。input は抽象化した条件と候補の種類だけで、購入ファイル名・映像・保存パス・個人データは入れない（closed）。outcome の selection は固定 enum（none / option_a〜c / replace_source / review）で、候補 ID への写像と「渡していない slot を選んでいないか」の照合は OpenMontage 側が行う。推薦は編集・公開・ネットワーク・支出の許可ではない。outcome 配下の description / x-enum-descriptions は Jev へ送る判断基準（英語）。input 配下の x-enum-descriptions は、渡した値の意味だけを state.input_notes として Jev へ添える固定文（英語・2026-12-18 追加。種類と状態の名前からの読みで、意味の確定は Human）。",
+  "description": "2026-12-18 OpenMontage MA-29 Gate 10。手元で絞った最大3つの演出（効果・制作方法）の中から、そのショットに使うものを型付きで推薦する。input は抽象化した条件と候補の種類だけで、購入ファイル名・映像・保存パス・個人データは入れない（closed）。outcome の selection は固定 enum（none / option_a〜c / replace_source / review）で、候補 ID への写像と「渡していない slot を選んでいないか」の照合は OpenMontage 側が行う。推薦は編集・公開・ネットワーク・支出の許可ではない。outcome 配下の description / x-enum-descriptions は Jev へ送る判断基準（英語）。input 配下の x-enum-descriptions は、渡した値の意味だけを state.input_notes として Jev へ添える固定文（英語・2026-12-18 追加。種類と状態の名前からの読みで、意味の確定は Human）。 2026-12-19 追加：場面の背景の明るさ（background_brightness）、依頼が求める役割と雰囲気（wanted_role / wanted_mood）、候補ごとの状態・合う背景・使う条件・役割・雰囲気・色・動きの強さ（option_x_*）。どれも固定の値だけで、自由文・名前・パスは引き続き入れない。",
   "type": "object",
   "properties": {
     "input": {
@@ -10,14 +10,38 @@
       "required": [
         "shot_role",
         "viewer_effect",
+        "wanted_role",
+        "wanted_mood",
+        "background_brightness",
         "source_quality",
         "readability",
         "rights",
         "candidate_credit_state",
         "option_count",
         "option_a",
+        "option_a_state",
+        "option_a_background",
+        "option_a_conditions",
+        "option_a_roles",
+        "option_a_moods",
+        "option_a_colours",
+        "option_a_motion",
         "option_b",
-        "option_c"
+        "option_b_state",
+        "option_b_background",
+        "option_b_conditions",
+        "option_b_roles",
+        "option_b_moods",
+        "option_b_colours",
+        "option_b_motion",
+        "option_c",
+        "option_c_state",
+        "option_c_background",
+        "option_c_conditions",
+        "option_c_roles",
+        "option_c_moods",
+        "option_c_colours",
+        "option_c_motion"
       ],
       "properties": {
         "shot_role": {
@@ -52,6 +76,88 @@
             "clarity": "The viewer should understand the shown information quickly and without effort.",
             "anticipation": "The viewer should want to see what comes next.",
             "calm": "The viewer should feel settled and unhurried."
+          }
+        },
+        "wanted_role": {
+          "type": "string",
+          "enum": [
+            "title",
+            "opening",
+            "ending",
+            "heading",
+            "caption",
+            "subtitle",
+            "name-and-title",
+            "speech-balloon",
+            "emphasis",
+            "number-or-result",
+            "information-layout",
+            "diagram",
+            "steps",
+            "comparison",
+            "split-screen",
+            "quiz-or-question",
+            "warning-note",
+            "ui-display",
+            "feature-introduction",
+            "product-entrance",
+            "person-introduction",
+            "brand-display",
+            "background",
+            "frame",
+            "decoration",
+            "celebration",
+            "weather",
+            "scene-transition",
+            "zoom-or-focus",
+            "background-removal",
+            "hook"
+          ],
+          "description": "The job the shot asks the treatment to do."
+        },
+        "wanted_mood": {
+          "enum": [
+            null,
+            "simple",
+            "stylish",
+            "pop",
+            "dynamic",
+            "technology",
+            "near-future",
+            "fun",
+            "cute",
+            "handmade",
+            "gorgeous",
+            "retro",
+            "luxury",
+            "tense",
+            "calm",
+            "trustworthy",
+            "weighty",
+            "dreamlike",
+            "game-like",
+            "japanese-traditional",
+            "cinematic",
+            "refreshing",
+            "seasonal",
+            "dark-backdrop",
+            "depends-on-footage"
+          ],
+          "description": "The mood the shot asks for, or null when no mood was asked for."
+        },
+        "background_brightness": {
+          "type": "string",
+          "enum": [
+            "light",
+            "dark",
+            "mixed",
+            "uncertain"
+          ],
+          "x-enum-descriptions": {
+            "light": "The scene behind the treatment is bright, such as a daytime sky or a white interface; pale, glowing or thin light elements tend to disappear on it.",
+            "dark": "The scene behind the treatment is dark, such as a night street; dark elements tend to disappear on it.",
+            "mixed": "The scene behind the treatment has both bright and dark areas where the treatment would sit.",
+            "uncertain": "How bright the scene behind the treatment is has not been established."
           }
         },
         "source_quality": {
@@ -134,6 +240,176 @@
             "contracted-generation-proposal": "A proposal to generate new material with an already-contracted external generation service; nothing has been generated for this shot yet. Recommending it does not approve generation or spending."
           }
         },
+        "option_a_state": {
+          "enum": [
+            null,
+            "usable",
+            "conditional",
+            "not-checked"
+          ],
+          "x-enum-descriptions": {
+            "usable": "The option was rendered earlier and a visual check found it fit for use, with no special condition.",
+            "conditional": "The option was rendered earlier and is fit for use only when every condition listed for it can be met in this shot.",
+            "not-checked": "No visual check of the option is on record."
+          }
+        },
+        "option_a_background": {
+          "enum": [
+            null,
+            "suits-light",
+            "suits-dark",
+            "suits-either",
+            "unknown"
+          ],
+          "x-enum-descriptions": {
+            "suits-light": "The option stays visible over a bright scene and tends to disappear over a dark one.",
+            "suits-dark": "The option stays visible over a dark scene and tends to disappear over a bright one.",
+            "suits-either": "The option stays visible over both bright and dark scenes.",
+            "unknown": "Which scene brightness the option suits has not been established."
+          }
+        },
+        "option_a_conditions": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string",
+            "enum": [
+              "latin-lettering-only",
+              "lettering-cannot-be-changed",
+              "very-short-text-only",
+              "picture-or-text-must-be-supplied",
+              "character-art-must-be-replaced",
+              "second-footage-required",
+              "some-controls-must-stay-as-is",
+              "controls-must-be-tuned-to-the-shot",
+              "spare-frames-required-around-the-cut",
+              "starts-one-frame-early-under-previous-clip",
+              "fixed-import-setting"
+            ]
+          },
+          "description": "Every condition of use of the option, as fixed names. Empty for an option without conditions, null for an empty slot."
+        },
+        "option_a_roles": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string",
+            "enum": [
+              "title",
+              "opening",
+              "ending",
+              "heading",
+              "caption",
+              "subtitle",
+              "name-and-title",
+              "speech-balloon",
+              "emphasis",
+              "number-or-result",
+              "information-layout",
+              "diagram",
+              "steps",
+              "comparison",
+              "split-screen",
+              "quiz-or-question",
+              "warning-note",
+              "ui-display",
+              "feature-introduction",
+              "product-entrance",
+              "person-introduction",
+              "brand-display",
+              "background",
+              "frame",
+              "decoration",
+              "celebration",
+              "weather",
+              "scene-transition",
+              "zoom-or-focus",
+              "background-removal",
+              "hook"
+            ]
+          },
+          "description": "The jobs the option is suited to."
+        },
+        "option_a_moods": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string",
+            "enum": [
+              "simple",
+              "stylish",
+              "pop",
+              "dynamic",
+              "technology",
+              "near-future",
+              "fun",
+              "cute",
+              "handmade",
+              "gorgeous",
+              "retro",
+              "luxury",
+              "tense",
+              "calm",
+              "trustworthy",
+              "weighty",
+              "dreamlike",
+              "game-like",
+              "japanese-traditional",
+              "cinematic",
+              "refreshing",
+              "seasonal",
+              "dark-backdrop",
+              "depends-on-footage"
+            ]
+          },
+          "description": "The moods the option gives."
+        },
+        "option_a_colours": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string",
+            "enum": [
+              "gold",
+              "silver",
+              "white",
+              "black",
+              "grey",
+              "red",
+              "orange",
+              "yellow",
+              "green",
+              "light-blue",
+              "blue",
+              "purple",
+              "pink",
+              "brown",
+              "multicolour",
+              "depends-on-footage",
+              "unspecified"
+            ]
+          },
+          "description": "The main colours of the option as it was rendered."
+        },
+        "option_a_motion": {
+          "enum": [
+            null,
+            "none",
+            "small",
+            "medium",
+            "large",
+            "not-measured"
+          ],
+          "description": "How strongly the option moves, as measured in an earlier render."
+        },
         "option_b": {
           "enum": [
             null,
@@ -155,6 +431,176 @@
             "contracted-generation-proposal": "A proposal to generate new material with an already-contracted external generation service; nothing has been generated for this shot yet. Recommending it does not approve generation or spending."
           }
         },
+        "option_b_state": {
+          "enum": [
+            null,
+            "usable",
+            "conditional",
+            "not-checked"
+          ],
+          "x-enum-descriptions": {
+            "usable": "The option was rendered earlier and a visual check found it fit for use, with no special condition.",
+            "conditional": "The option was rendered earlier and is fit for use only when every condition listed for it can be met in this shot.",
+            "not-checked": "No visual check of the option is on record."
+          }
+        },
+        "option_b_background": {
+          "enum": [
+            null,
+            "suits-light",
+            "suits-dark",
+            "suits-either",
+            "unknown"
+          ],
+          "x-enum-descriptions": {
+            "suits-light": "The option stays visible over a bright scene and tends to disappear over a dark one.",
+            "suits-dark": "The option stays visible over a dark scene and tends to disappear over a bright one.",
+            "suits-either": "The option stays visible over both bright and dark scenes.",
+            "unknown": "Which scene brightness the option suits has not been established."
+          }
+        },
+        "option_b_conditions": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string",
+            "enum": [
+              "latin-lettering-only",
+              "lettering-cannot-be-changed",
+              "very-short-text-only",
+              "picture-or-text-must-be-supplied",
+              "character-art-must-be-replaced",
+              "second-footage-required",
+              "some-controls-must-stay-as-is",
+              "controls-must-be-tuned-to-the-shot",
+              "spare-frames-required-around-the-cut",
+              "starts-one-frame-early-under-previous-clip",
+              "fixed-import-setting"
+            ]
+          },
+          "description": "Every condition of use of the option, as fixed names. Empty for an option without conditions, null for an empty slot."
+        },
+        "option_b_roles": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string",
+            "enum": [
+              "title",
+              "opening",
+              "ending",
+              "heading",
+              "caption",
+              "subtitle",
+              "name-and-title",
+              "speech-balloon",
+              "emphasis",
+              "number-or-result",
+              "information-layout",
+              "diagram",
+              "steps",
+              "comparison",
+              "split-screen",
+              "quiz-or-question",
+              "warning-note",
+              "ui-display",
+              "feature-introduction",
+              "product-entrance",
+              "person-introduction",
+              "brand-display",
+              "background",
+              "frame",
+              "decoration",
+              "celebration",
+              "weather",
+              "scene-transition",
+              "zoom-or-focus",
+              "background-removal",
+              "hook"
+            ]
+          },
+          "description": "The jobs the option is suited to."
+        },
+        "option_b_moods": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string",
+            "enum": [
+              "simple",
+              "stylish",
+              "pop",
+              "dynamic",
+              "technology",
+              "near-future",
+              "fun",
+              "cute",
+              "handmade",
+              "gorgeous",
+              "retro",
+              "luxury",
+              "tense",
+              "calm",
+              "trustworthy",
+              "weighty",
+              "dreamlike",
+              "game-like",
+              "japanese-traditional",
+              "cinematic",
+              "refreshing",
+              "seasonal",
+              "dark-backdrop",
+              "depends-on-footage"
+            ]
+          },
+          "description": "The moods the option gives."
+        },
+        "option_b_colours": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string",
+            "enum": [
+              "gold",
+              "silver",
+              "white",
+              "black",
+              "grey",
+              "red",
+              "orange",
+              "yellow",
+              "green",
+              "light-blue",
+              "blue",
+              "purple",
+              "pink",
+              "brown",
+              "multicolour",
+              "depends-on-footage",
+              "unspecified"
+            ]
+          },
+          "description": "The main colours of the option as it was rendered."
+        },
+        "option_b_motion": {
+          "enum": [
+            null,
+            "none",
+            "small",
+            "medium",
+            "large",
+            "not-measured"
+          ],
+          "description": "How strongly the option moves, as measured in an earlier render."
+        },
         "option_c": {
           "enum": [
             null,
@@ -175,6 +621,176 @@
             "atmosphere-preview": "An atmospheric effect, such as light, particles or texture, that has only been previewed; its final render on this shot has not been checked.",
             "contracted-generation-proposal": "A proposal to generate new material with an already-contracted external generation service; nothing has been generated for this shot yet. Recommending it does not approve generation or spending."
           }
+        },
+        "option_c_state": {
+          "enum": [
+            null,
+            "usable",
+            "conditional",
+            "not-checked"
+          ],
+          "x-enum-descriptions": {
+            "usable": "The option was rendered earlier and a visual check found it fit for use, with no special condition.",
+            "conditional": "The option was rendered earlier and is fit for use only when every condition listed for it can be met in this shot.",
+            "not-checked": "No visual check of the option is on record."
+          }
+        },
+        "option_c_background": {
+          "enum": [
+            null,
+            "suits-light",
+            "suits-dark",
+            "suits-either",
+            "unknown"
+          ],
+          "x-enum-descriptions": {
+            "suits-light": "The option stays visible over a bright scene and tends to disappear over a dark one.",
+            "suits-dark": "The option stays visible over a dark scene and tends to disappear over a bright one.",
+            "suits-either": "The option stays visible over both bright and dark scenes.",
+            "unknown": "Which scene brightness the option suits has not been established."
+          }
+        },
+        "option_c_conditions": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string",
+            "enum": [
+              "latin-lettering-only",
+              "lettering-cannot-be-changed",
+              "very-short-text-only",
+              "picture-or-text-must-be-supplied",
+              "character-art-must-be-replaced",
+              "second-footage-required",
+              "some-controls-must-stay-as-is",
+              "controls-must-be-tuned-to-the-shot",
+              "spare-frames-required-around-the-cut",
+              "starts-one-frame-early-under-previous-clip",
+              "fixed-import-setting"
+            ]
+          },
+          "description": "Every condition of use of the option, as fixed names. Empty for an option without conditions, null for an empty slot."
+        },
+        "option_c_roles": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string",
+            "enum": [
+              "title",
+              "opening",
+              "ending",
+              "heading",
+              "caption",
+              "subtitle",
+              "name-and-title",
+              "speech-balloon",
+              "emphasis",
+              "number-or-result",
+              "information-layout",
+              "diagram",
+              "steps",
+              "comparison",
+              "split-screen",
+              "quiz-or-question",
+              "warning-note",
+              "ui-display",
+              "feature-introduction",
+              "product-entrance",
+              "person-introduction",
+              "brand-display",
+              "background",
+              "frame",
+              "decoration",
+              "celebration",
+              "weather",
+              "scene-transition",
+              "zoom-or-focus",
+              "background-removal",
+              "hook"
+            ]
+          },
+          "description": "The jobs the option is suited to."
+        },
+        "option_c_moods": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string",
+            "enum": [
+              "simple",
+              "stylish",
+              "pop",
+              "dynamic",
+              "technology",
+              "near-future",
+              "fun",
+              "cute",
+              "handmade",
+              "gorgeous",
+              "retro",
+              "luxury",
+              "tense",
+              "calm",
+              "trustworthy",
+              "weighty",
+              "dreamlike",
+              "game-like",
+              "japanese-traditional",
+              "cinematic",
+              "refreshing",
+              "seasonal",
+              "dark-backdrop",
+              "depends-on-footage"
+            ]
+          },
+          "description": "The moods the option gives."
+        },
+        "option_c_colours": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string",
+            "enum": [
+              "gold",
+              "silver",
+              "white",
+              "black",
+              "grey",
+              "red",
+              "orange",
+              "yellow",
+              "green",
+              "light-blue",
+              "blue",
+              "purple",
+              "pink",
+              "brown",
+              "multicolour",
+              "depends-on-footage",
+              "unspecified"
+            ]
+          },
+          "description": "The main colours of the option as it was rendered."
+        },
+        "option_c_motion": {
+          "enum": [
+            null,
+            "none",
+            "small",
+            "medium",
+            "large",
+            "not-measured"
+          ],
+          "description": "How strongly the option moves, as measured in an earlier render."
         }
       },
       "oneOf": [
@@ -190,6 +806,69 @@
               "type": "null"
             },
             "option_c": {
+              "type": "null"
+            },
+            "option_a_state": {
+              "type": "null"
+            },
+            "option_a_background": {
+              "type": "null"
+            },
+            "option_a_conditions": {
+              "type": "null"
+            },
+            "option_b_state": {
+              "type": "null"
+            },
+            "option_b_background": {
+              "type": "null"
+            },
+            "option_b_conditions": {
+              "type": "null"
+            },
+            "option_c_state": {
+              "type": "null"
+            },
+            "option_c_background": {
+              "type": "null"
+            },
+            "option_c_conditions": {
+              "type": "null"
+            },
+            "option_a_roles": {
+              "type": "null"
+            },
+            "option_a_moods": {
+              "type": "null"
+            },
+            "option_a_colours": {
+              "type": "null"
+            },
+            "option_a_motion": {
+              "type": "null"
+            },
+            "option_b_roles": {
+              "type": "null"
+            },
+            "option_b_moods": {
+              "type": "null"
+            },
+            "option_b_colours": {
+              "type": "null"
+            },
+            "option_b_motion": {
+              "type": "null"
+            },
+            "option_c_roles": {
+              "type": "null"
+            },
+            "option_c_moods": {
+              "type": "null"
+            },
+            "option_c_colours": {
+              "type": "null"
+            },
+            "option_c_motion": {
               "type": "null"
             }
           }
@@ -207,6 +886,69 @@
             },
             "option_c": {
               "type": "null"
+            },
+            "option_a_state": {
+              "type": "string"
+            },
+            "option_a_background": {
+              "type": "string"
+            },
+            "option_a_conditions": {
+              "type": "array"
+            },
+            "option_b_state": {
+              "type": "null"
+            },
+            "option_b_background": {
+              "type": "null"
+            },
+            "option_b_conditions": {
+              "type": "null"
+            },
+            "option_c_state": {
+              "type": "null"
+            },
+            "option_c_background": {
+              "type": "null"
+            },
+            "option_c_conditions": {
+              "type": "null"
+            },
+            "option_a_roles": {
+              "type": "array"
+            },
+            "option_a_moods": {
+              "type": "array"
+            },
+            "option_a_colours": {
+              "type": "array"
+            },
+            "option_a_motion": {
+              "type": "string"
+            },
+            "option_b_roles": {
+              "type": "null"
+            },
+            "option_b_moods": {
+              "type": "null"
+            },
+            "option_b_colours": {
+              "type": "null"
+            },
+            "option_b_motion": {
+              "type": "null"
+            },
+            "option_c_roles": {
+              "type": "null"
+            },
+            "option_c_moods": {
+              "type": "null"
+            },
+            "option_c_colours": {
+              "type": "null"
+            },
+            "option_c_motion": {
+              "type": "null"
             }
           }
         },
@@ -223,6 +965,69 @@
             },
             "option_c": {
               "type": "null"
+            },
+            "option_a_state": {
+              "type": "string"
+            },
+            "option_a_background": {
+              "type": "string"
+            },
+            "option_a_conditions": {
+              "type": "array"
+            },
+            "option_b_state": {
+              "type": "string"
+            },
+            "option_b_background": {
+              "type": "string"
+            },
+            "option_b_conditions": {
+              "type": "array"
+            },
+            "option_c_state": {
+              "type": "null"
+            },
+            "option_c_background": {
+              "type": "null"
+            },
+            "option_c_conditions": {
+              "type": "null"
+            },
+            "option_a_roles": {
+              "type": "array"
+            },
+            "option_a_moods": {
+              "type": "array"
+            },
+            "option_a_colours": {
+              "type": "array"
+            },
+            "option_a_motion": {
+              "type": "string"
+            },
+            "option_b_roles": {
+              "type": "array"
+            },
+            "option_b_moods": {
+              "type": "array"
+            },
+            "option_b_colours": {
+              "type": "array"
+            },
+            "option_b_motion": {
+              "type": "string"
+            },
+            "option_c_roles": {
+              "type": "null"
+            },
+            "option_c_moods": {
+              "type": "null"
+            },
+            "option_c_colours": {
+              "type": "null"
+            },
+            "option_c_motion": {
+              "type": "null"
             }
           }
         },
@@ -238,6 +1043,69 @@
               "type": "string"
             },
             "option_c": {
+              "type": "string"
+            },
+            "option_a_state": {
+              "type": "string"
+            },
+            "option_a_background": {
+              "type": "string"
+            },
+            "option_a_conditions": {
+              "type": "array"
+            },
+            "option_b_state": {
+              "type": "string"
+            },
+            "option_b_background": {
+              "type": "string"
+            },
+            "option_b_conditions": {
+              "type": "array"
+            },
+            "option_c_state": {
+              "type": "string"
+            },
+            "option_c_background": {
+              "type": "string"
+            },
+            "option_c_conditions": {
+              "type": "array"
+            },
+            "option_a_roles": {
+              "type": "array"
+            },
+            "option_a_moods": {
+              "type": "array"
+            },
+            "option_a_colours": {
+              "type": "array"
+            },
+            "option_a_motion": {
+              "type": "string"
+            },
+            "option_b_roles": {
+              "type": "array"
+            },
+            "option_b_moods": {
+              "type": "array"
+            },
+            "option_b_colours": {
+              "type": "array"
+            },
+            "option_b_motion": {
+              "type": "string"
+            },
+            "option_c_roles": {
+              "type": "array"
+            },
+            "option_c_moods": {
+              "type": "array"
+            },
+            "option_c_colours": {
+              "type": "array"
+            },
+            "option_c_motion": {
               "type": "string"
             }
           }
@@ -313,7 +1181,7 @@
             "replace_source",
             "review"
           ],
-          "description": "Select an existing supplied option if it supports the shot and intended viewer effect. Keep viable source clear when no treatment improves it. Prefer demonstrated output when options are comparable. Do not choose absent slots.",
+          "description": "Select an existing supplied option if it supports the wanted role, the wanted mood and the intended viewer effect. Judge each option by its roles, moods, colours and motion, by whether it stays visible at the given background brightness, and by whether its conditions can be met in this shot. The order of the options carries no meaning. Keep viable source clear when no treatment improves it. Prefer demonstrated output when options are comparable. Do not choose absent slots.",
           "x-enum-descriptions": {
             "none": "Keep the viable source unembellished",
             "option_a": "Select the first supplied option",

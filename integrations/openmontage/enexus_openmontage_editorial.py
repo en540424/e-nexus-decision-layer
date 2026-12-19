@@ -10,7 +10,8 @@ OpenMontage が手元で絞った最大3つの演出候補（効果・制作方�
 絶対に守ること:
     - 判断ロジックを持たない（schema / rules / Decision Engine が持つ）。ここは候補の受け渡しと照合だけ
     - どの結果も編集・公開・ネットワーク・支出の許可ではない。推薦を当てはめるかは OpenMontage の既存の工程が決める
-    - Gateway へ送るのは抽象化した条件と候補の種類だけ。手元 ID・ファイル名・保存パス・映像は送らない
+    - Gateway へ送るのは、ショットの条件（求める役割と雰囲気・背景の明るさなど）と、候補の種類・状態・条件・見た目の分類だけ。
+      どれも固定の値で、自由文の欄は無い。手元 ID・素材名・ファイル名・保存パス・映像は送らない
     - OpenMontage（AGPL-3.0）のコードを import しない。stdlib と同じ場所の paid-generation-gate 受け手の transport だけを使う
 
 CLI:
@@ -32,17 +33,63 @@ VIEWER_EFFECTS = ("joy", "trust", "clarity", "anticipation", "calm")
 SOURCE_QUALITY = ("viable", "replace", "uncertain")
 READABILITY = ("protected", "keep-source-clear", "uncertain")
 RIGHTS = ("checked", "unknown", "restricted")
+BACKGROUND_BRIGHTNESS = ("light", "dark", "mixed", "uncertain")
 CREDIT_STATES = ("local-only", "existing-pool-quoted", "unconfirmed", "outside-limit")
 OPTION_KINDS = ("recorded-proof", "readable-type-proof", "information-motion-proof", "local-3d-proof",
                 "transition-preview", "atmosphere-preview", "contracted-generation-proposal")
+OPTION_STATES = ("usable", "conditional", "not-checked")
+OPTION_BACKGROUNDS = ("suits-light", "suits-dark", "suits-either", "unknown")
+OPTION_CONDITIONS = ("latin-lettering-only", "lettering-cannot-be-changed", "very-short-text-only", "picture-or-text-must-be-supplied",
+                     "character-art-must-be-replaced", "second-footage-required", "some-controls-must-stay-as-is",
+                     "controls-must-be-tuned-to-the-shot", "spare-frames-required-around-the-cut",
+                     "starts-one-frame-early-under-previous-clip", "fixed-import-setting")
+ROLES = (
+    "title", "opening", "ending", "heading", "caption", "subtitle", "name-and-title", "speech-balloon", "emphasis",
+    "number-or-result", "information-layout", "diagram", "steps", "comparison", "split-screen", "quiz-or-question",
+    "warning-note", "ui-display", "feature-introduction", "product-entrance", "person-introduction", "brand-display",
+    "background", "frame", "decoration", "celebration", "weather", "scene-transition", "zoom-or-focus",
+    "background-removal", "hook")
+MOODS = (
+    "simple", "stylish", "pop", "dynamic", "technology", "near-future", "fun", "cute", "handmade", "gorgeous",
+    "retro", "luxury", "tense", "calm", "trustworthy", "weighty", "dreamlike", "game-like", "japanese-traditional",
+    "cinematic", "refreshing", "seasonal", "dark-backdrop", "depends-on-footage")
+COLOURS = (
+    "gold", "silver", "white", "black", "grey", "red", "orange", "yellow", "green", "light-blue", "blue", "purple",
+    "pink", "brown", "multicolour", "depends-on-footage", "unspecified")
+MOTIONS = ("none", "small", "medium", "large", "not-measured")
+DETAILS = ("state", "background", "conditions", "roles", "moods", "colours", "motion")
 # 決まらない・分からない値は、そのまま Human へ上がる側の値に倒す（Rules First が review を返す）
-UNSURE = {"source_quality": "uncertain", "readability": "uncertain", "rights": "unknown", "candidate_credit_state": "unconfirmed"}
-ENUMS = {"shot_role": SHOT_ROLES, "viewer_effect": VIEWER_EFFECTS, "source_quality": SOURCE_QUALITY,
+UNSURE = {"background_brightness": "uncertain", "source_quality": "uncertain", "readability": "uncertain", "rights": "unknown", "candidate_credit_state": "unconfirmed"}
+ENUMS = {"shot_role": SHOT_ROLES, "viewer_effect": VIEWER_EFFECTS, "wanted_role": ROLES, "wanted_mood": (None, *MOODS),
+         "background_brightness": BACKGROUND_BRIGHTNESS,
+         "source_quality": SOURCE_QUALITY,
          "readability": READABILITY, "rights": RIGHTS, "candidate_credit_state": CREDIT_STATES}
 
 
 class ShotError(ValueError):
     """候補や条件が型に合わない。呼ぶ側の誤りなので Gateway を呼ばずに止める。"""
+
+
+def _candidate_details(c):
+    """候補の状態・合う背景・条件・見た目の分類。条件を落として「使える」に見せることが無いように、食い違いは止める。"""
+    state = c.get("state", "not-checked")
+    background = c.get("background", "unknown")
+    conditions = c.get("conditions", [])
+    if state not in OPTION_STATES:
+        raise ShotError(f"unknown candidate state: {state!r}")
+    if background not in OPTION_BACKGROUNDS:
+        raise ShotError(f"unknown candidate background: {background!r}")
+    motion = c.get("motion", "not-measured")
+    if motion not in MOTIONS:
+        raise ShotError(f"unknown candidate motion: {motion!r}")
+    lists = {"conditions": (conditions, OPTION_CONDITIONS), "roles": (c.get("roles", []), ROLES),
+             "moods": (c.get("moods", []), MOODS), "colours": (c.get("colours", ["unspecified"]), COLOURS)}
+    for name, (values, allowed) in lists.items():
+        if not isinstance(values, list) or any(x not in allowed for x in values):
+            raise ShotError(f"{name} must be a list of {allowed}")
+    if (state == "conditional") != bool(conditions) and state != "not-checked":
+        raise ShotError("a conditional candidate needs its conditions, and a usable one has none")
+    return {"state": state, "background": background, "motion": motion, **{name: list(v) for name, (v, _) in lists.items()}}
 
 
 def candidate_set_digest(candidates):
@@ -68,6 +115,7 @@ def build_editorial_choice_request(shot):
         if c["id"] in seen:
             raise ShotError(f"duplicate candidate id: {c['id']}")
         seen.add(c["id"])
+    details = [_candidate_details(c) for c in candidates]
     data = {}
     for field, allowed in ENUMS.items():
         value = shot.get(field)
@@ -80,6 +128,8 @@ def build_editorial_choice_request(shot):
     data["option_count"] = len(candidates)
     for i, slot in enumerate(SLOTS):
         data[slot] = candidates[i]["kind"] if i < len(candidates) else None
+        for name in DETAILS:
+            data[f"{slot}_{name}"] = details[i][name] if i < len(candidates) else None
     request = {"decision_type": DECISION_TYPE, "application_id": transport.APPLICATION_ID,
                "project_id": transport.PROJECT_ID, "input": data}
     return request, slot_map, candidate_set_digest(candidates)
