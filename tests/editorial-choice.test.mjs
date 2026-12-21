@@ -28,14 +28,14 @@ const SELECTIONS = ['none', 'option_a', 'option_b', 'option_c', 'replace_source'
 /** どのルールにも当たらない普通のショット（元素材は使える・読みやすさは守られている・権利確認済み・手元だけ）→ Jev へ */
 function baseInput(extra = {}) {
   const input = {
-    wanted_role: 'title', wanted_mood: 'luxury', background_brightness: 'dark', shot_role: 'proof', viewer_effect: 'clarity', source_quality: 'viable', readability: 'protected',
+    wanted_role: 'title', wanted_mood: 'luxury', background_brightness: 'dark', shot_orientation: 'wide', shot_role: 'proof', viewer_effect: 'clarity', source_quality: 'viable', readability: 'protected',
     rights: 'checked', candidate_credit_state: 'local-only', option_count: 2,
     option_a: 'readable-type-proof', option_b: 'transition-preview', option_c: null, ...extra,
   };
   // 候補の細目は、埋まっている slot にだけ付く（extra で上書きできる）
   for (const slot of ['option_a', 'option_b', 'option_c']) {
     const filled = input[slot] !== null;
-    for (const [k, v] of Object.entries({ state: 'usable', background: 'suits-dark', conditions: [], roles: ['title'], moods: ['luxury'], colours: ['gold'], motion: 'small' })) {
+    for (const [k, v] of Object.entries({ state: 'usable', background: 'suits-dark', conditions: [], roles: ['title'], moods: ['luxury'], colours: ['gold'], motion: 'small', text_fields: 'one', coverage: 'partial', conditions_met: 'no-conditions' })) {
       if (!(`${slot}_${k}` in input)) input[`${slot}_${k}`] = filled ? v : null;
     }
   }
@@ -83,7 +83,9 @@ test('editorial-choice is registered for openmontage with closed input/outcome, 
 });
 
 test('input: closed, typed slots only; option_count must match the filled slots', () => {
-  for (const ok of [baseInput(), baseInput({ option_count: 0, option_a: null, option_b: null }),
+  for (const ok of [baseInput(), baseInput({ shot_orientation: 'tall' }), baseInput({ shot_orientation: 'uncertain' }),
+    baseInput({ option_a_text_fields: 'three-or-more', option_a_coverage: 'full-screen', option_a_state: 'conditional', option_a_conditions: ['dark-background-only', 'scaled-up-in-tall-frame'], option_a_conditions_met: 'some-unmet' }),
+    baseInput({ option_count: 0, option_a: null, option_b: null }),
     baseInput({ option_count: 3, option_c: 'atmosphere-preview' })]) {
     assert.deepEqual(validate(INPUT, ok), [], JSON.stringify(ok));
   }
@@ -98,6 +100,17 @@ test('input: closed, typed slots only; option_count must match the filled slots'
     (({ background_brightness, ...rest }) => rest)(baseInput()),
     baseInput({ option_a_state: null }),
     baseInput({ option_a_conditions: null }),
+    baseInput({ shot_orientation: 'square' }),
+    baseInput({ shot_orientation: null }),
+    (({ shot_orientation, ...rest }) => rest)(baseInput()),
+    baseInput({ option_a_text_fields: 'many' }),
+    baseInput({ option_a_text_fields: null }),
+    baseInput({ option_a_coverage: '全面' }),
+    baseInput({ option_b_conditions_met: 'yes' }),
+    baseInput({ option_c_coverage: 'partial' }),
+    baseInput({ option_c_text_fields: 'one' }),
+    (({ option_a_conditions_met, ...rest }) => rest)(baseInput()),
+    baseInput({ option_a_conditions: ['free text'] }),
     baseInput({ option_a_conditions: ['英字専用'] }),
     baseInput({ option_c_roles: ['title'] }),
     baseInput({ wanted_role: '夜の場面に題字を出す' }),
@@ -176,7 +189,7 @@ test('Jev input notes: every input enum value has a fixed English description; o
   // 3つの slot は同じ種類の一覧なので、説明も同じでなければならない（どの slot に置いたかで意味が変わらない）
   assert.deepEqual(INPUT.properties.option_b['x-enum-descriptions'], INPUT.properties.option_a['x-enum-descriptions']);
   assert.deepEqual(INPUT.properties.option_c['x-enum-descriptions'], INPUT.properties.option_a['x-enum-descriptions']);
-  for (const k of ['state', 'background', 'conditions', 'roles', 'moods', 'colours', 'motion']) {
+  for (const k of ['state', 'background', 'conditions', 'roles', 'moods', 'colours', 'motion', 'text_fields', 'coverage', 'conditions_met']) {
     for (const slot of ['option_b', 'option_c']) assert.deepEqual(INPUT.properties[`${slot}_${k}`], INPUT.properties[`option_a_${k}`], `${slot}_${k}`);
   }
   const input = baseInput();

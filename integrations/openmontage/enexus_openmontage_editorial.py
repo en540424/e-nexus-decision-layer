@@ -10,7 +10,7 @@ OpenMontage が手元で絞った最大3つの演出候補（効果・制作方�
 絶対に守ること:
     - 判断ロジックを持たない（schema / rules / Decision Engine が持つ）。ここは候補の受け渡しと照合だけ
     - どの結果も編集・公開・ネットワーク・支出の許可ではない。推薦を当てはめるかは OpenMontage の既存の工程が決める
-    - Gateway へ送るのは、ショットの条件（求める役割と雰囲気・背景の明るさなど）と、候補の種類・状態・条件・見た目の分類だけ。
+    - Gateway へ送るのは、ショットの条件（求める役割と雰囲気・背景の明るさ・縦か横かなど）と、候補の種類・状態・条件・文字欄の数・画面を覆う範囲・条件を満たせるか・見た目の分類だけ。
       どれも固定の値で、自由文の欄は無い。手元 ID・素材名・ファイル名・保存パス・映像は送らない
     - OpenMontage（AGPL-3.0）のコードを import しない。stdlib と同じ場所の paid-generation-gate 受け手の transport だけを使う
 
@@ -34,6 +34,7 @@ SOURCE_QUALITY = ("viable", "replace", "uncertain")
 READABILITY = ("protected", "keep-source-clear", "uncertain")
 RIGHTS = ("checked", "unknown", "restricted")
 BACKGROUND_BRIGHTNESS = ("light", "dark", "mixed", "uncertain")
+SHOT_ORIENTATIONS = ("wide", "tall", "uncertain")
 CREDIT_STATES = ("local-only", "existing-pool-quoted", "unconfirmed", "outside-limit")
 OPTION_KINDS = ("recorded-proof", "readable-type-proof", "information-motion-proof", "local-3d-proof",
                 "transition-preview", "atmosphere-preview", "contracted-generation-proposal")
@@ -42,7 +43,8 @@ OPTION_BACKGROUNDS = ("suits-light", "suits-dark", "suits-either", "unknown")
 OPTION_CONDITIONS = ("latin-lettering-only", "lettering-cannot-be-changed", "very-short-text-only", "picture-or-text-must-be-supplied",
                      "character-art-must-be-replaced", "second-footage-required", "some-controls-must-stay-as-is",
                      "controls-must-be-tuned-to-the-shot", "spare-frames-required-around-the-cut",
-                     "starts-one-frame-early-under-previous-clip", "fixed-import-setting")
+                     "starts-one-frame-early-under-previous-clip", "fixed-import-setting",
+                     "dark-background-only", "scaled-up-in-tall-frame")
 ROLES = (
     "title", "opening", "ending", "heading", "caption", "subtitle", "name-and-title", "speech-balloon", "emphasis",
     "number-or-result", "information-layout", "diagram", "steps", "comparison", "split-screen", "quiz-or-question",
@@ -57,11 +59,14 @@ COLOURS = (
     "gold", "silver", "white", "black", "grey", "red", "orange", "yellow", "green", "light-blue", "blue", "purple",
     "pink", "brown", "multicolour", "depends-on-footage", "unspecified")
 MOTIONS = ("none", "small", "medium", "large", "not-measured")
-DETAILS = ("state", "background", "conditions", "roles", "moods", "colours", "motion")
+TEXT_FIELDS = ("none", "one", "two", "three-or-more", "unknown")
+COVERAGES = ("full-screen", "partial", "unknown")
+CONDITIONS_MET = ("no-conditions", "all-met", "some-unmet", "unknown")
+DETAILS = ("state", "background", "conditions", "roles", "moods", "colours", "motion", "text_fields", "coverage", "conditions_met")
 # 決まらない・分からない値は、そのまま Human へ上がる側の値に倒す（Rules First が review を返す）
-UNSURE = {"background_brightness": "uncertain", "source_quality": "uncertain", "readability": "uncertain", "rights": "unknown", "candidate_credit_state": "unconfirmed"}
+UNSURE = {"background_brightness": "uncertain", "shot_orientation": "uncertain", "source_quality": "uncertain", "readability": "uncertain", "rights": "unknown", "candidate_credit_state": "unconfirmed"}
 ENUMS = {"shot_role": SHOT_ROLES, "viewer_effect": VIEWER_EFFECTS, "wanted_role": ROLES, "wanted_mood": (None, *MOODS),
-         "background_brightness": BACKGROUND_BRIGHTNESS,
+         "background_brightness": BACKGROUND_BRIGHTNESS, "shot_orientation": SHOT_ORIENTATIONS,
          "source_quality": SOURCE_QUALITY,
          "readability": READABILITY, "rights": RIGHTS, "candidate_credit_state": CREDIT_STATES}
 
@@ -82,6 +87,12 @@ def _candidate_details(c):
     motion = c.get("motion", "not-measured")
     if motion not in MOTIONS:
         raise ShotError(f"unknown candidate motion: {motion!r}")
+    text_fields = c.get("text_fields", "unknown")
+    coverage = c.get("coverage", "unknown")
+    if text_fields not in TEXT_FIELDS:
+        raise ShotError(f"unknown candidate text_fields: {text_fields!r}")
+    if coverage not in COVERAGES:
+        raise ShotError(f"unknown candidate coverage: {coverage!r}")
     lists = {"conditions": (conditions, OPTION_CONDITIONS), "roles": (c.get("roles", []), ROLES),
              "moods": (c.get("moods", []), MOODS), "colours": (c.get("colours", ["unspecified"]), COLOURS)}
     for name, (values, allowed) in lists.items():
@@ -89,7 +100,14 @@ def _candidate_details(c):
             raise ShotError(f"{name} must be a list of {allowed}")
     if (state == "conditional") != bool(conditions) and state != "not-checked":
         raise ShotError("a conditional candidate needs its conditions, and a usable one has none")
-    return {"state": state, "background": background, "motion": motion, **{name: list(v) for name, (v, _) in lists.items()}}
+    # 条件を満たせるか：条件が無いのに「満たせない」、条件があるのに「条件なし」と言う食い違いは止める（条件を落として使えるように見せない）
+    conditions_met = c.get("conditions_met", "unknown" if conditions else "no-conditions")
+    if conditions_met not in CONDITIONS_MET:
+        raise ShotError(f"unknown candidate conditions_met: {conditions_met!r}")
+    if (conditions_met == "no-conditions") != (not conditions):
+        raise ShotError("conditions_met is no-conditions exactly when the candidate has no conditions")
+    return {"state": state, "background": background, "motion": motion, "text_fields": text_fields, "coverage": coverage,
+            "conditions_met": conditions_met, **{name: list(v) for name, (v, _) in lists.items()}}
 
 
 def candidate_set_digest(candidates):

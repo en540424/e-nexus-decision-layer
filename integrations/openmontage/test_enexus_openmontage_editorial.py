@@ -18,14 +18,16 @@ import enexus_openmontage_editorial as ed
 
 REPO = Path(__file__).resolve().parents[2]
 
-SHOT = {"wanted_role": "decoration", "wanted_mood": "gorgeous", "background_brightness": "dark", "shot_role": "proof", "viewer_effect": "clarity", "source_quality": "viable", "readability": "protected",
+SHOT = {"wanted_role": "decoration", "wanted_mood": "gorgeous", "background_brightness": "dark", "shot_orientation": "wide", "shot_role": "proof", "viewer_effect": "clarity", "source_quality": "viable", "readability": "protected",
         "rights": "checked", "candidate_credit_state": "local-only",
         "candidates": [{"id": "vp:essential-overlays-570e64ed1c5a6b19", "kind": "transition-preview",
                         "state": "usable", "background": "suits-dark", "conditions": [],
-                        "roles": ["decoration"], "moods": ["gorgeous"], "colours": ["gold"], "motion": "large"},
+                        "roles": ["decoration"], "moods": ["gorgeous"], "colours": ["gold"], "motion": "large",
+                        "text_fields": "none", "coverage": "full-screen", "conditions_met": "no-conditions"},
                        {"id": "om:title-card-07", "kind": "readable-type-proof",
                         "state": "conditional", "background": "suits-either", "conditions": ["latin-lettering-only"],
-                        "roles": ["title"], "moods": ["luxury"], "colours": ["silver"], "motion": "small"}]}
+                        "roles": ["title"], "moods": ["luxury"], "colours": ["silver"], "motion": "small",
+                        "text_fields": "two", "coverage": "partial", "conditions_met": "all-met"}]}
 
 
 def ok_envelope(outcome, tier="auto", **decision):
@@ -56,14 +58,38 @@ class RequestBuilderTest(unittest.TestCase):
         self.assertEqual((data["option_b_state"], data["option_b_conditions"]), ("conditional", ["latin-lettering-only"]))
         self.assertEqual((data["wanted_role"], data["wanted_mood"]), ("decoration", "gorgeous"))
         self.assertEqual([data[f"option_b_{n}"] for n in ("roles", "moods", "colours", "motion")], [["title"], ["luxury"], ["silver"], "small"])
-        self.assertEqual([data[f"option_c_{n}"] for n in ed.DETAILS], [None] * 7)
+        self.assertEqual([data[f"option_c_{n}"] for n in ed.DETAILS], [None] * len(ed.DETAILS))
         bare = {"id": "a", "kind": "recorded-proof"}
         data = ed.build_editorial_choice_request({**SHOT, "background_brightness": None, "candidates": [bare]})[0]["input"]
         self.assertEqual((data["background_brightness"], data["option_a_state"], data["option_a_background"]), ("uncertain", "not-checked", "unknown"))
 
+    def test_orientation_and_the_new_per_option_values_reach_the_gateway(self):
+        data = ed.build_editorial_choice_request({**SHOT, "shot_orientation": "tall"})[0]["input"]
+        self.assertEqual(data["shot_orientation"], "tall")
+        self.assertEqual([data[f"option_a_{n}"] for n in ("text_fields", "coverage", "conditions_met")], ["none", "full-screen", "no-conditions"])
+        self.assertEqual([data[f"option_b_{n}"] for n in ("text_fields", "coverage", "conditions_met")], ["two", "partial", "all-met"])
+        self.assertEqual([data[f"option_c_{n}"] for n in ("text_fields", "coverage", "conditions_met")], [None] * 3)
+        # 渡されなかった値は「分からない」へ倒す（条件のある候補は conditions_met も unknown）
+        bare = {"id": "a", "kind": "recorded-proof"}
+        cond = {"id": "b", "kind": "recorded-proof", "state": "conditional", "conditions": ["dark-background-only", "scaled-up-in-tall-frame"]}
+        data = ed.build_editorial_choice_request({**{k: v for k, v in SHOT.items() if k != "shot_orientation"}, "candidates": [bare, cond]})[0]["input"]
+        self.assertEqual(data["shot_orientation"], "uncertain")
+        self.assertEqual([data[f"option_a_{n}"] for n in ("text_fields", "coverage", "conditions_met")], ["unknown", "unknown", "no-conditions"])
+        self.assertEqual((data["option_b_conditions_met"], data["option_b_conditions"]), ("unknown", ["dark-background-only", "scaled-up-in-tall-frame"]))
+        self.assertEqual(ed.build_editorial_choice_request({**SHOT, "shot_orientation": "sideways"})[0]["input"]["shot_orientation"], "uncertain")
+
+    def test_bad_new_values_stop_before_the_gateway(self):
+        first, second = SHOT["candidates"]
+        for changed in ({**second, "text_fields": 2}, {**second, "text_fields": "many"}, {**second, "coverage": "全面"}, {**second, "coverage": None},
+                        {**second, "conditions_met": "yes"}, {**second, "conditions_met": "no-conditions"},  # 条件があるのに「条件なし」
+                        {**second, "state": "usable", "conditions": [], "conditions_met": "all-met"},       # 条件が無いのに「満たす」
+                        {**second, "conditions": ["dark-background-only-ish"]}):
+            with self.assertRaises(ed.ShotError, msg=json.dumps(changed)):
+                ed.build_editorial_choice_request({**SHOT, "candidates": [first, changed]})
+
     def test_a_lost_or_unknown_condition_stops_before_the_gateway(self):
         first, second = SHOT["candidates"]
-        for changed in ({**second, "conditions": []}, {**second, "state": "usable"}, {**second, "conditions": ["英字専用"]},
+        for changed in ({**second, "conditions": [], "conditions_met": "no-conditions"}, {**second, "state": "usable"}, {**second, "conditions": ["英字専用"]},
                         {**second, "conditions": "latin-lettering-only"}, {**second, "state": "使える"}, {**second, "background": "dark"},
                         {**second, "roles": "title"}, {**second, "moods": ["Flash_A.mov"]}, {**second, "colours": None}, {**second, "motion": "大"}):
             with self.assertRaises(ed.ShotError, msg=json.dumps(changed)):
@@ -78,8 +104,17 @@ class RequestBuilderTest(unittest.TestCase):
             self.assertEqual(set(props[field]["enum"]), set(allowed), field)
         for name, allowed in {"conditions": ed.OPTION_CONDITIONS, "roles": ed.ROLES, "moods": ed.MOODS, "colours": ed.COLOURS}.items():
             self.assertEqual(props[f"option_a_{name}"]["items"]["enum"], list(allowed), name)
-        for name, allowed in {"state": ed.OPTION_STATES, "background": ed.OPTION_BACKGROUNDS, "motion": ed.MOTIONS}.items():
+        for name, allowed in {"state": ed.OPTION_STATES, "background": ed.OPTION_BACKGROUNDS, "motion": ed.MOTIONS, "text_fields": ed.TEXT_FIELDS,
+                              "coverage": ed.COVERAGES, "conditions_met": ed.CONDITIONS_MET}.items():
             self.assertEqual(props[f"option_a_{name}"]["enum"], [None, *allowed], name)
+        self.assertEqual(props["shot_orientation"]["enum"], list(ed.SHOT_ORIENTATIONS))
+        for slot in ("option_b", "option_c"):  # 3つの slot は同じ一覧
+            for name in ed.DETAILS:
+                self.assertEqual(props[f"{slot}_{name}"], props[f"option_a_{name}"], f"{slot}_{name}")
+        self.assertEqual(set(props["option_a_conditions"]["items"]["x-enum-descriptions"]), set(ed.OPTION_CONDITIONS))
+        required = json.loads((REPO / "schemas/openmontage/editorial-choice.schema.json").read_text(encoding="utf-8"))["properties"]["input"]["required"]
+        for field in ("shot_orientation", *(f"{slot}_{name}" for slot in ed.SLOTS for name in ed.DETAILS)):
+            self.assertIn(field, required, field)
         for field, prop in props.items():
             self.assertTrue(field == "option_count" or "enum" in prop or "enum" in prop.get("items", {}), f"{field} accepts free text")
 

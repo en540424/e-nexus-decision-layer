@@ -1,7 +1,7 @@
 {
   "$id": "edl/openmontage/editorial-choice",
   "title": "OpenMontageEditorialChoice",
-  "description": "2026-12-18 OpenMontage MA-29 Gate 10。手元で絞った最大3つの演出（効果・制作方法）の中から、そのショットに使うものを型付きで推薦する。input は抽象化した条件と候補の種類だけで、購入ファイル名・映像・保存パス・個人データは入れない（closed）。outcome の selection は固定 enum（none / option_a〜c / replace_source / review）で、候補 ID への写像と「渡していない slot を選んでいないか」の照合は OpenMontage 側が行う。推薦は編集・公開・ネットワーク・支出の許可ではない。outcome 配下の description / x-enum-descriptions は Jev へ送る判断基準（英語）。input 配下の x-enum-descriptions は、渡した値の意味だけを state.input_notes として Jev へ添える固定文（英語・2026-12-18 追加。種類と状態の名前からの読みで、意味の確定は Human）。 2026-12-19 追加：場面の背景の明るさ（background_brightness）、依頼が求める役割と雰囲気（wanted_role / wanted_mood）、候補ごとの状態・合う背景・使う条件・役割・雰囲気・色・動きの強さ（option_x_*）。どれも固定の値だけで、自由文・名前・パスは引き続き入れない。",
+  "description": "2026-12-18 OpenMontage MA-29 Gate 10。手元で絞った最大3つの演出（効果・制作方法）の中から、そのショットに使うものを型付きで推薦する。input は抽象化した条件と候補の種類だけで、購入ファイル名・映像・保存パス・個人データは入れない（closed）。outcome の selection は固定 enum（none / option_a〜c / replace_source / review）で、候補 ID への写像と「渡していない slot を選んでいないか」の照合は OpenMontage 側が行う。推薦は編集・公開・ネットワーク・支出の許可ではない。outcome 配下の description / x-enum-descriptions は Jev へ送る判断基準（英語）。input 配下の x-enum-descriptions は、渡した値の意味だけを state.input_notes として Jev へ添える固定文（英語・2026-12-18 追加。種類と状態の名前からの読みで、意味の確定は Human）。 2026-12-19 追加：場面の背景の明るさ（background_brightness）、依頼が求める役割と雰囲気（wanted_role / wanted_mood）、候補ごとの状態・合う背景・使う条件・役割・雰囲気・色・動きの強さ（option_x_*）。どれも固定の値だけで、自由文・名前・パスは引き続き入れない。 2026-12-21 追加：縦か横か（shot_orientation）、候補ごとの文字欄の数・画面を覆う範囲・条件を満たせるか（option_x_text_fields / coverage / conditions_met）、条件に暗い背景だけ・縦では拡大して使うを追加。どれも固定の値だけ。",
   "type": "object",
   "properties": {
     "input": {
@@ -13,6 +13,7 @@
         "wanted_role",
         "wanted_mood",
         "background_brightness",
+        "shot_orientation",
         "source_quality",
         "readability",
         "rights",
@@ -26,6 +27,9 @@
         "option_a_moods",
         "option_a_colours",
         "option_a_motion",
+        "option_a_text_fields",
+        "option_a_coverage",
+        "option_a_conditions_met",
         "option_b",
         "option_b_state",
         "option_b_background",
@@ -34,6 +38,9 @@
         "option_b_moods",
         "option_b_colours",
         "option_b_motion",
+        "option_b_text_fields",
+        "option_b_coverage",
+        "option_b_conditions_met",
         "option_c",
         "option_c_state",
         "option_c_background",
@@ -41,7 +48,10 @@
         "option_c_roles",
         "option_c_moods",
         "option_c_colours",
-        "option_c_motion"
+        "option_c_motion",
+        "option_c_text_fields",
+        "option_c_coverage",
+        "option_c_conditions_met"
       ],
       "properties": {
         "shot_role": {
@@ -158,6 +168,19 @@
             "dark": "The scene behind the treatment is dark, such as a night street; dark elements tend to disappear on it.",
             "mixed": "The scene behind the treatment has both bright and dark areas where the treatment would sit.",
             "uncertain": "How bright the scene behind the treatment is has not been established."
+          }
+        },
+        "shot_orientation": {
+          "type": "string",
+          "enum": [
+            "wide",
+            "tall",
+            "uncertain"
+          ],
+          "x-enum-descriptions": {
+            "wide": "The shot is in a wide 16:9 frame (landscape).",
+            "tall": "The shot is in a tall 9:16 frame (portrait).",
+            "uncertain": "Whether the shot is wide or tall has not been established."
           }
         },
         "source_quality": {
@@ -286,8 +309,25 @@
               "controls-must-be-tuned-to-the-shot",
               "spare-frames-required-around-the-cut",
               "starts-one-frame-early-under-previous-clip",
-              "fixed-import-setting"
-            ]
+              "fixed-import-setting",
+              "dark-background-only",
+              "scaled-up-in-tall-frame"
+            ],
+            "x-enum-descriptions": {
+              "latin-lettering-only": "The option can show Latin letters only; Japanese lettering cannot be displayed with it.",
+              "lettering-cannot-be-changed": "The wording of the option is fixed and cannot be edited.",
+              "very-short-text-only": "The option has a text field that fits only a very short text, such as a single character.",
+              "picture-or-text-must-be-supplied": "A picture or a text has to be supplied to fill a frame or panel of the option; without it the area stays empty.",
+              "character-art-must-be-replaced": "The option contains a character picture that has to be replaced with the one for this shot.",
+              "second-footage-required": "The option needs a second footage on its own track, such as the other half of a split screen.",
+              "some-controls-must-stay-as-is": "Some adjustable controls of the option must be left untouched, or it breaks.",
+              "controls-must-be-tuned-to-the-shot": "The controls of the option have to be set to suit this shot before it looks right.",
+              "spare-frames-required-around-the-cut": "The option needs spare frames before and after the cut it is placed on.",
+              "starts-one-frame-early-under-previous-clip": "The option has to start one frame early, hidden under the previous clip, or its first frame is broken.",
+              "fixed-import-setting": "The option has to be imported with one fixed setting for its transparency, or it is shown wrongly.",
+              "dark-background-only": "The option can be used only over a dark scene; over a bright scene it cannot be seen.",
+              "scaled-up-in-tall-frame": "In a 9:16 tall frame the option is used scaled up to the full width of the frame, because it is made for a 16:9 wide frame."
+            }
           },
           "description": "Every condition of use of the option, as fixed names. Empty for an option without conditions, null for an empty slot."
         },
@@ -410,6 +450,51 @@
           ],
           "description": "How strongly the option moves, as measured in an earlier render."
         },
+        "option_a_text_fields": {
+          "enum": [
+            null,
+            "none",
+            "one",
+            "two",
+            "three-or-more",
+            "unknown"
+          ],
+          "x-enum-descriptions": {
+            "none": "The option has no text field that can be edited.",
+            "one": "The option has one text field that can be edited.",
+            "two": "The option has two text fields that can be edited.",
+            "three-or-more": "The option has three or more text fields that can be edited.",
+            "unknown": "How many text fields the option has has not been established."
+          }
+        },
+        "option_a_coverage": {
+          "enum": [
+            null,
+            "full-screen",
+            "partial",
+            "unknown"
+          ],
+          "x-enum-descriptions": {
+            "full-screen": "The option covers or replaces the whole picture, such as a frame, a background, a transition or an effect on the whole picture.",
+            "partial": "The option sits on a part of the picture, such as a lower-third bar, and leaves the rest of the picture visible.",
+            "unknown": "Whether the option covers the whole picture or only a part has not been established."
+          }
+        },
+        "option_a_conditions_met": {
+          "enum": [
+            null,
+            "no-conditions",
+            "all-met",
+            "some-unmet",
+            "unknown"
+          ],
+          "x-enum-descriptions": {
+            "no-conditions": "The option has no condition of use, so there is nothing to meet in this shot.",
+            "all-met": "The option has conditions and this shot can meet every one of them, for example the second footage or the picture to insert is on hand.",
+            "some-unmet": "The option has conditions and this shot cannot meet at least one of them.",
+            "unknown": "Whether this shot can meet the conditions of the option has not been established."
+          }
+        },
         "option_b": {
           "enum": [
             null,
@@ -477,8 +562,25 @@
               "controls-must-be-tuned-to-the-shot",
               "spare-frames-required-around-the-cut",
               "starts-one-frame-early-under-previous-clip",
-              "fixed-import-setting"
-            ]
+              "fixed-import-setting",
+              "dark-background-only",
+              "scaled-up-in-tall-frame"
+            ],
+            "x-enum-descriptions": {
+              "latin-lettering-only": "The option can show Latin letters only; Japanese lettering cannot be displayed with it.",
+              "lettering-cannot-be-changed": "The wording of the option is fixed and cannot be edited.",
+              "very-short-text-only": "The option has a text field that fits only a very short text, such as a single character.",
+              "picture-or-text-must-be-supplied": "A picture or a text has to be supplied to fill a frame or panel of the option; without it the area stays empty.",
+              "character-art-must-be-replaced": "The option contains a character picture that has to be replaced with the one for this shot.",
+              "second-footage-required": "The option needs a second footage on its own track, such as the other half of a split screen.",
+              "some-controls-must-stay-as-is": "Some adjustable controls of the option must be left untouched, or it breaks.",
+              "controls-must-be-tuned-to-the-shot": "The controls of the option have to be set to suit this shot before it looks right.",
+              "spare-frames-required-around-the-cut": "The option needs spare frames before and after the cut it is placed on.",
+              "starts-one-frame-early-under-previous-clip": "The option has to start one frame early, hidden under the previous clip, or its first frame is broken.",
+              "fixed-import-setting": "The option has to be imported with one fixed setting for its transparency, or it is shown wrongly.",
+              "dark-background-only": "The option can be used only over a dark scene; over a bright scene it cannot be seen.",
+              "scaled-up-in-tall-frame": "In a 9:16 tall frame the option is used scaled up to the full width of the frame, because it is made for a 16:9 wide frame."
+            }
           },
           "description": "Every condition of use of the option, as fixed names. Empty for an option without conditions, null for an empty slot."
         },
@@ -601,6 +703,51 @@
           ],
           "description": "How strongly the option moves, as measured in an earlier render."
         },
+        "option_b_text_fields": {
+          "enum": [
+            null,
+            "none",
+            "one",
+            "two",
+            "three-or-more",
+            "unknown"
+          ],
+          "x-enum-descriptions": {
+            "none": "The option has no text field that can be edited.",
+            "one": "The option has one text field that can be edited.",
+            "two": "The option has two text fields that can be edited.",
+            "three-or-more": "The option has three or more text fields that can be edited.",
+            "unknown": "How many text fields the option has has not been established."
+          }
+        },
+        "option_b_coverage": {
+          "enum": [
+            null,
+            "full-screen",
+            "partial",
+            "unknown"
+          ],
+          "x-enum-descriptions": {
+            "full-screen": "The option covers or replaces the whole picture, such as a frame, a background, a transition or an effect on the whole picture.",
+            "partial": "The option sits on a part of the picture, such as a lower-third bar, and leaves the rest of the picture visible.",
+            "unknown": "Whether the option covers the whole picture or only a part has not been established."
+          }
+        },
+        "option_b_conditions_met": {
+          "enum": [
+            null,
+            "no-conditions",
+            "all-met",
+            "some-unmet",
+            "unknown"
+          ],
+          "x-enum-descriptions": {
+            "no-conditions": "The option has no condition of use, so there is nothing to meet in this shot.",
+            "all-met": "The option has conditions and this shot can meet every one of them, for example the second footage or the picture to insert is on hand.",
+            "some-unmet": "The option has conditions and this shot cannot meet at least one of them.",
+            "unknown": "Whether this shot can meet the conditions of the option has not been established."
+          }
+        },
         "option_c": {
           "enum": [
             null,
@@ -668,8 +815,25 @@
               "controls-must-be-tuned-to-the-shot",
               "spare-frames-required-around-the-cut",
               "starts-one-frame-early-under-previous-clip",
-              "fixed-import-setting"
-            ]
+              "fixed-import-setting",
+              "dark-background-only",
+              "scaled-up-in-tall-frame"
+            ],
+            "x-enum-descriptions": {
+              "latin-lettering-only": "The option can show Latin letters only; Japanese lettering cannot be displayed with it.",
+              "lettering-cannot-be-changed": "The wording of the option is fixed and cannot be edited.",
+              "very-short-text-only": "The option has a text field that fits only a very short text, such as a single character.",
+              "picture-or-text-must-be-supplied": "A picture or a text has to be supplied to fill a frame or panel of the option; without it the area stays empty.",
+              "character-art-must-be-replaced": "The option contains a character picture that has to be replaced with the one for this shot.",
+              "second-footage-required": "The option needs a second footage on its own track, such as the other half of a split screen.",
+              "some-controls-must-stay-as-is": "Some adjustable controls of the option must be left untouched, or it breaks.",
+              "controls-must-be-tuned-to-the-shot": "The controls of the option have to be set to suit this shot before it looks right.",
+              "spare-frames-required-around-the-cut": "The option needs spare frames before and after the cut it is placed on.",
+              "starts-one-frame-early-under-previous-clip": "The option has to start one frame early, hidden under the previous clip, or its first frame is broken.",
+              "fixed-import-setting": "The option has to be imported with one fixed setting for its transparency, or it is shown wrongly.",
+              "dark-background-only": "The option can be used only over a dark scene; over a bright scene it cannot be seen.",
+              "scaled-up-in-tall-frame": "In a 9:16 tall frame the option is used scaled up to the full width of the frame, because it is made for a 16:9 wide frame."
+            }
           },
           "description": "Every condition of use of the option, as fixed names. Empty for an option without conditions, null for an empty slot."
         },
@@ -791,6 +955,51 @@
             "not-measured"
           ],
           "description": "How strongly the option moves, as measured in an earlier render."
+        },
+        "option_c_text_fields": {
+          "enum": [
+            null,
+            "none",
+            "one",
+            "two",
+            "three-or-more",
+            "unknown"
+          ],
+          "x-enum-descriptions": {
+            "none": "The option has no text field that can be edited.",
+            "one": "The option has one text field that can be edited.",
+            "two": "The option has two text fields that can be edited.",
+            "three-or-more": "The option has three or more text fields that can be edited.",
+            "unknown": "How many text fields the option has has not been established."
+          }
+        },
+        "option_c_coverage": {
+          "enum": [
+            null,
+            "full-screen",
+            "partial",
+            "unknown"
+          ],
+          "x-enum-descriptions": {
+            "full-screen": "The option covers or replaces the whole picture, such as a frame, a background, a transition or an effect on the whole picture.",
+            "partial": "The option sits on a part of the picture, such as a lower-third bar, and leaves the rest of the picture visible.",
+            "unknown": "Whether the option covers the whole picture or only a part has not been established."
+          }
+        },
+        "option_c_conditions_met": {
+          "enum": [
+            null,
+            "no-conditions",
+            "all-met",
+            "some-unmet",
+            "unknown"
+          ],
+          "x-enum-descriptions": {
+            "no-conditions": "The option has no condition of use, so there is nothing to meet in this shot.",
+            "all-met": "The option has conditions and this shot can meet every one of them, for example the second footage or the picture to insert is on hand.",
+            "some-unmet": "The option has conditions and this shot cannot meet at least one of them.",
+            "unknown": "Whether this shot can meet the conditions of the option has not been established."
+          }
         }
       },
       "oneOf": [
@@ -869,6 +1078,33 @@
               "type": "null"
             },
             "option_c_motion": {
+              "type": "null"
+            },
+            "option_a_text_fields": {
+              "type": "null"
+            },
+            "option_a_coverage": {
+              "type": "null"
+            },
+            "option_a_conditions_met": {
+              "type": "null"
+            },
+            "option_b_text_fields": {
+              "type": "null"
+            },
+            "option_b_coverage": {
+              "type": "null"
+            },
+            "option_b_conditions_met": {
+              "type": "null"
+            },
+            "option_c_text_fields": {
+              "type": "null"
+            },
+            "option_c_coverage": {
+              "type": "null"
+            },
+            "option_c_conditions_met": {
               "type": "null"
             }
           }
@@ -949,6 +1185,33 @@
             },
             "option_c_motion": {
               "type": "null"
+            },
+            "option_a_text_fields": {
+              "type": "string"
+            },
+            "option_a_coverage": {
+              "type": "string"
+            },
+            "option_a_conditions_met": {
+              "type": "string"
+            },
+            "option_b_text_fields": {
+              "type": "null"
+            },
+            "option_b_coverage": {
+              "type": "null"
+            },
+            "option_b_conditions_met": {
+              "type": "null"
+            },
+            "option_c_text_fields": {
+              "type": "null"
+            },
+            "option_c_coverage": {
+              "type": "null"
+            },
+            "option_c_conditions_met": {
+              "type": "null"
             }
           }
         },
@@ -1027,6 +1290,33 @@
               "type": "null"
             },
             "option_c_motion": {
+              "type": "null"
+            },
+            "option_a_text_fields": {
+              "type": "string"
+            },
+            "option_a_coverage": {
+              "type": "string"
+            },
+            "option_a_conditions_met": {
+              "type": "string"
+            },
+            "option_b_text_fields": {
+              "type": "string"
+            },
+            "option_b_coverage": {
+              "type": "string"
+            },
+            "option_b_conditions_met": {
+              "type": "string"
+            },
+            "option_c_text_fields": {
+              "type": "null"
+            },
+            "option_c_coverage": {
+              "type": "null"
+            },
+            "option_c_conditions_met": {
               "type": "null"
             }
           }
@@ -1107,6 +1397,33 @@
             },
             "option_c_motion": {
               "type": "string"
+            },
+            "option_a_text_fields": {
+              "type": "string"
+            },
+            "option_a_coverage": {
+              "type": "string"
+            },
+            "option_a_conditions_met": {
+              "type": "string"
+            },
+            "option_b_text_fields": {
+              "type": "string"
+            },
+            "option_b_coverage": {
+              "type": "string"
+            },
+            "option_b_conditions_met": {
+              "type": "string"
+            },
+            "option_c_text_fields": {
+              "type": "string"
+            },
+            "option_c_coverage": {
+              "type": "string"
+            },
+            "option_c_conditions_met": {
+              "type": "string"
             }
           }
         }
@@ -1181,7 +1498,7 @@
             "replace_source",
             "review"
           ],
-          "description": "Select an existing supplied option if it supports the wanted role, the wanted mood and the intended viewer effect. Judge each option by its roles, moods, colours and motion, by whether it stays visible at the given background brightness, and by whether its conditions can be met in this shot. The order of the options carries no meaning. Keep viable source clear when no treatment improves it. Prefer demonstrated output when options are comparable. Do not choose absent slots.",
+          "description": "Select an existing supplied option if it supports the wanted role, the wanted mood and the intended viewer effect. Judge each option by its roles, moods, colours and motion, by whether it stays visible at the given background brightness, by whether its conditions can be met in this shot, by the number of text fields it offers against the text the shot needs, by whether it covers the whole picture or only a part, and by the shot orientation (wide or tall). The order of the options carries no meaning. Keep viable source clear when no treatment improves it. Prefer demonstrated output when options are comparable. Do not choose absent slots.",
           "x-enum-descriptions": {
             "none": "Keep the viable source unembellished",
             "option_a": "Select the first supplied option",
