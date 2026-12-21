@@ -1,5 +1,6 @@
 #!/bin/bash
 # ノートPC（Git Bash・WSL・macOS の bash）から VPS の受け口のコードだけを入れ替える（2026-12-18・Human が実行）。
+# 2026-12-21：VPS の鍵はこの Mac mini にだけある＝実際に使うのは Mac mini の Terminal。macOS では ssh を 1 本の接続にまとめる（鍵の passphrase は 1 回）。
 # connect-from-mac.sh の 1・2 だけ（写す → VPS で vps-apply.sh）。**鍵は作らない・動かさない**（Mac の Keychain の作業が無い）。
 #
 #   bash deploy/vps-task-intake/apply-from-laptop.sh --ssh <user@host> [--identity <鍵の file>] \
@@ -32,6 +33,12 @@ if [ -n "$(git status --porcelain -- deploy/vps-task-intake deploy/vps-heartbeat
   echo "NG 写す file に commit していない変更があります" >&2; exit 1
 fi
 SSH=(ssh -o ConnectTimeout=20 -o ServerAliveInterval=15)
+if [ "$(uname -s)" = Darwin ]; then
+  # macOS：3 回の ssh を 1 本の接続で（connect-from-mac.sh と同じ。Windows の ssh は ControlMaster が無いので Mac だけ）
+  CM_DIR="$(mktemp -d /tmp/edl-cm.XXXXXX)"
+  trap 'ssh -o ControlPath="$CM_DIR/cm" -O exit "$target" >/dev/null 2>&1 || true; rm -rf "$CM_DIR"' EXIT
+  SSH+=(-o ControlMaster=auto -o ControlPath="$CM_DIR/cm" -o ControlPersist=300)
+fi
 [ -z "$identity" ] || SSH+=(-i "$identity" -o IdentitiesOnly=yes)
 
 echo "1/3 VPS へ写す（$(git log -1 --format=%h) の版）"
@@ -41,7 +48,8 @@ git archive --format=tar.gz HEAD deploy/vps-task-intake deploy/vps-heartbeat scr
 
 echo "2/3 VPS で入れ替え（sudo の password を聞かれたら VPS の password）"
 q="$(printf '%q ' --intake --source "$source_id" --intents "$intents" --businesses "$businesses")"
-"${SSH[@]}" -t "$target" "if [ \"\$(id -u)\" = 0 ]; then bash task-intake-src/deploy/vps-task-intake/vps-apply.sh $q; else sudo bash task-intake-src/deploy/vps-task-intake/vps-apply.sh --handoff-owner \"\$(id -un)\" $q; fi"
+"${SSH[@]}" -t "$target" "if [ \"\$(id -u)\" = 0 ]; then bash task-intake-src/deploy/vps-task-intake/vps-apply.sh $q; else sudo bash task-intake-src/deploy/vps-task-intake/vps-apply.sh --handoff-owner \"\$(id -un)\" $q; fi" \
+  || { echo "NG VPS の入れ替えが失敗しました（上の NG・WARN の行を Claude Code に伝えてください）。受け口の更新の失敗は VPS が前の版へ自動で戻しています" >&2; exit 1; }
 
 echo "3/3 鍵の受け渡しの file が作られていないことを確かめる"
 n="$("${SSH[@]}" "$target" 'ls -A "$HOME/.e-nexus-handoff" 2>/dev/null | wc -l' | tr -d ' \r')"
