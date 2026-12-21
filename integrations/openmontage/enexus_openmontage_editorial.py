@@ -161,8 +161,37 @@ ACTIONS = {
 }
 
 
+def model_own_answer(decision, slot_map):
+    """The deciding model's own answer (the attempt in the trace that returned selection probabilities), kept even when the
+    decision went to the Human (2026-12-22).
+
+    decision.confidence is the value of the LAST step: when the chain escalates, that is the human step and 0. The model's own
+    confidence (its answer.confidence, unchanged) and the option with the highest share live only in its attempt of the trace,
+    so they are read here and the slot is mapped back to the local id. Record only: action, human_check and the tier are not
+    changed by it. No such attempt -> None.
+    """
+    trace = (decision.get("fallback") or {}).get("trace") if isinstance(decision.get("fallback"), dict) else None
+    def shares(t):
+        return ((t.get("evidence") or {}).get("probabilities") or {}).get("selection") if isinstance(t.get("evidence"), dict) else None
+    attempt = next((t for t in (trace or []) if isinstance(t, dict) and t.get("status") == "ok" and isinstance(shares(t), dict)), None)
+    if attempt is None:
+        return {"model_confidence": None, "model_tier": None, "model_top": None, "model_top_share": None}
+    numeric = {k: v for k, v in shares(attempt).items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
+    top, share = None, None
+    if numeric:
+        share = max(numeric.values())
+        tied = [k for k, v in numeric.items() if v == share]
+        if len(tied) == 1:   # a tie names nobody (never broken by the slot order)
+            key = tied[0]
+            top = (slot_map.get(key) if key in SLOTS else key)   # an unsupplied slot -> None
+    confidence = attempt.get("confidence")
+    return {"model_confidence": confidence if isinstance(confidence, (int, float)) and not isinstance(confidence, bool) else None,
+            "model_tier": attempt.get("tier"), "model_top": top, "model_top_share": share}
+
+
 def interpret(envelope, slot_map, digest=None):
-    """envelope + slot_map -> OpenMontage が読む最小の形。承認・実行を意味するキーは持たない。"""
+    """envelope + slot_map -> OpenMontage が読む最小の形。承認・実行を意味するキーは持たない。
+    model_confidence・model_top は判定した model 自身の答えの記録で、action・human_check は変えない（model_own_answer）。"""
     base = {"decision_type": DECISION_TYPE, "proceed_automatically": False, "candidate_set_sha256": digest,
             "grants": "none: not an edit, publish, network or spend permission"}
 
@@ -177,7 +206,8 @@ def interpret(envelope, slot_map, digest=None):
     d = envelope["decision"]
     o = d.get("outcome") if isinstance(d.get("outcome"), dict) else {}
     meta = {"selection": o.get("selection"), "tier": d.get("tier"), "resolved_by": d.get("resolved_by"),
-            "request_id": envelope.get("request_id"), "environment": (envelope.get("gateway") or {}).get("environment")}
+            "request_id": envelope.get("request_id"), "environment": (envelope.get("gateway") or {}).get("environment"),
+            **model_own_answer(d, slot_map)}
     selection = o.get("selection")
     if not isinstance(selection, str):
         selection = None

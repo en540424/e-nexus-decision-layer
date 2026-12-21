@@ -164,6 +164,51 @@ class InterpretTest(unittest.TestCase):
         self.assertIs(i["human_check"], False)
         self.assert_never_approval(i)
 
+    @staticmethod
+    def escalated_envelope(jev_confidence, probabilities):
+        """Jev が答えたが確信が review_min 未満で Human へ回った形（12-21 の記録と同じ：最後の段は human で確信 0）。"""
+        trace = [{"adapter": "rules", "status": "unavailable", "reason": "NO_RULE_MATCHED"},
+                 {"adapter": "jev", "status": "ok", "confidence": jev_confidence, "tier": "human" if jev_confidence < 0.6 else "review",
+                  "evidence": {"probabilities": {"selection": probabilities}}},
+                 {"adapter": "human", "status": "ok", "confidence": 0, "tier": "human", "final": True}]
+        return ok_envelope({"escalated": True, "human_review_required": True}, tier="human", confidence=0, resolved_by="human",
+                           fallback={"occurred": True, "trace": trace})
+
+    def test_the_model_own_confidence_and_top_survive_an_escalation(self):
+        i = ed.interpret(self.escalated_envelope(0.58, {"none": .15, "option_a": 0, "option_b": .03, "option_c": .65, "replace_source": 0, "review": .17}),
+                         {"option_a": "om:a", "option_b": "om:b", "option_c": "om:c"})
+        self.assertEqual((i["action"], i["reason"], i["candidate_id"], i["human_check"]), ("human-review", "ESCALATED", None, True))
+        self.assertEqual((i["model_confidence"], i["model_top"], i["model_top_share"], i["model_tier"]), (0.58, "om:c", .65, "human"))
+        self.assert_never_approval(i)
+
+    def test_the_same_answer_in_another_order_gives_the_same_confidence_and_candidate(self):
+        # 同じ候補 X を Jev が同じ割合・同じ確信で選ぶなら、X が先頭の枠でも3つ目の枠でも、確信・tier・選んだ手元 ID は同じ
+        for conf, share in ((0.28, .40), (0.58, .65), (0.64, .70), (0.92, .95)):
+            rest = round((1 - share) / 4, 4)
+            first = {"option_a": share, "option_b": rest, "option_c": rest, "none": rest, "replace_source": 0, "review": rest}
+            third = {"option_a": rest, "option_b": rest, "option_c": share, "none": rest, "replace_source": 0, "review": rest}
+            a = ed.interpret(self.escalated_envelope(conf, first), {"option_a": "om:x", "option_b": "om:y", "option_c": "om:z"})
+            c = ed.interpret(self.escalated_envelope(conf, third), {"option_a": "om:y", "option_b": "om:z", "option_c": "om:x"})
+            for key in ("model_confidence", "model_top", "model_top_share", "model_tier", "action", "reason"):
+                self.assertEqual(a[key], c[key], f"{key} at {conf}")
+            self.assertEqual(a["model_top"], "om:x")
+            if conf >= 0.6:
+                sel = {"selection": "option_a", "human_review_required": False}
+                tier = "auto" if conf >= 0.85 else "review"
+                one = ed.interpret(ok_envelope(sel, tier=tier, confidence=conf), {"option_a": "om:x", "option_b": "om:y"})
+                two = ed.interpret(ok_envelope({**sel, "selection": "option_c"}, tier=tier, confidence=conf), {"option_a": "om:y", "option_b": "om:z", "option_c": "om:x"})
+                self.assertEqual((one["action"], one["candidate_id"], one["tier"]), (two["action"], two["candidate_id"], two["tier"]))
+
+    def test_a_tie_or_an_unsupplied_top_names_no_candidate(self):
+        tie = ed.interpret(self.escalated_envelope(0.1, {"option_a": .4, "option_b": .4, "none": .2}), {"option_a": "om:a", "option_b": "om:b"})
+        self.assertIsNone(tie["model_top"])
+        lost = ed.interpret(self.escalated_envelope(0.5, {"option_a": .1, "option_c": .8, "none": .1}), {"option_a": "om:a", "option_b": "om:b"})
+        self.assertIsNone(lost["model_top"])
+        held = ed.interpret(self.escalated_envelope(0.3, {"option_a": .1, "none": .2, "review": .7}), {"option_a": "om:a"})
+        self.assertEqual(held["model_top"], "review")
+        no_jev = ed.interpret(ok_envelope({"selection": "none", "human_review_required": False}, resolved_by="rules"), {"option_a": "om:a"})
+        self.assertIsNone(no_jev["model_confidence"])
+
     def test_keep_and_replace_source(self):
         keep = ed.interpret(ok_envelope({"selection": "none", "human_review_required": False}, resolved_by="rules"), self.SLOT_MAP)
         self.assertEqual((keep["action"], keep["candidate_id"]), ("keep-source", None))

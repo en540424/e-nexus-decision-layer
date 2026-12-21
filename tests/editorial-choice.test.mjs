@@ -228,6 +228,33 @@ test('Jev picks a slot that was not supplied → invariant violation → confide
   assert.equal(ok.tier, 'auto', 'a supplied slot still resolves normally');
 });
 
+test('the same answer about the same option in another slot gives the same confidence and tier; an escalation keeps Jev own confidence in the trace (2026-12-22)', async () => {
+  // 12-21：Human へ回った回の最終の確信は human の段の 0。枠に左右される計算は無く、Jev の answer.confidence はそのまま trace に残る
+  const X = { option_a: 'readable-type-proof', option_a_colours: ['gold'] };
+  const Y = { option_b: 'transition-preview', option_b_colours: ['blue'] };
+  const xFirst = baseInput({ ...X, ...Y });
+  const xSecond = baseInput({
+    option_a: 'transition-preview', option_a_colours: ['blue'], option_b: 'readable-type-proof', option_b_colours: ['gold'],
+  });
+  for (const confidence of [0.28, 0.58, 0.64, 0.72, 0.92]) {
+    const one = await productionEngine(fakeProvider({ choice: 'option_a', confidence })).decide(req(xFirst));
+    const two = await productionEngine(fakeProvider({ choice: 'option_b', confidence })).decide(req(xSecond));
+    assert.equal(one.tier, two.tier, `tier at ${confidence}`);
+    assert.equal(one.confidence, two.confidence, `confidence at ${confidence}`);
+    const jev = (r) => r.fallback.trace.find((t) => t.adapter === 'jev');
+    assert.equal(jev(one).confidence, confidence);
+    assert.equal(jev(two).confidence, confidence);
+    if (confidence < 0.6) {
+      assert.equal(one.resolved_by, 'human');
+      assert.equal(one.confidence, 0, 'the final value is the human step, not Jev');
+    } else {
+      assert.equal(one.confidence, confidence);
+      assert.equal(one.outcome.selection, 'option_a');
+      assert.equal(two.outcome.selection, 'option_b');
+    }
+  }
+});
+
 test('no key / network gate off: rules miss → Jev not sent → mock-jev unsupported → human escalation', async () => {
   const meter = createMemoryMeter();
   const r = await createDecisionLayer({ env: {}, meter }).decide(req(baseInput()));
