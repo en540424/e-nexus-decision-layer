@@ -87,7 +87,7 @@ systemctl is-active --quiet "$UNIT" || { echo "NG：$UNIT が動いていませ�
 listening "^127\.0\.0\.1:$PORT$" || { echo "NG：loopback 以外で待っているか、待っていません" >&2; exit 1; }
 if command -v curl >/dev/null; then
   CODE="$(curl -s -o /dev/null -m 5 -w '%{http_code}' -X POST "http://127.0.0.1:$PORT/mcp" || true)"
-  [ "$CODE" = 401 ] || { echo "NG：認証なしの /mcp が 401 ではありません（$CODE）" >&2; exit 1; }
+  [ "$CODE" = 401 ] || { echo "NG：認証なしの /mcp が 401 ではありません（${CODE}）" >&2; exit 1; }
 fi
 AFTER="$(pids)"
 [ "$BEFORE" = "$AFTER" ] || { echo "NG：既存の service の PID が変わりました：$BEFORE → $AFTER" >&2; exit 1; }

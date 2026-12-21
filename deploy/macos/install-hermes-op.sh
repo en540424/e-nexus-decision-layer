@@ -72,7 +72,7 @@ if command -v git >/dev/null 2>&1 && git -C "$REPO" rev-parse --git-dir >/dev/nu
   say "HEAD      : $HEAD_SHA"
   if git -C "$REPO" fetch --quiet origin master >/dev/null 2>&1; then
     ORIGIN_SHA="$(git -C "$REPO" rev-parse origin/master 2>/dev/null)"
-    if [ "$HEAD_SHA" = "$ORIGIN_SHA" ]; then say "origin/master と同じ commit"; else say "WARN: HEAD は origin/master（$ORIGIN_SHA）と違う。確認した commit か比べる"; fi
+    if [ "$HEAD_SHA" = "$ORIGIN_SHA" ]; then say "origin/master と同じ commit"; else say "WARN: HEAD は origin/master（${ORIGIN_SHA}）と違う。確認した commit か比べる"; fi
   else
     say "WARN: git fetch に失敗（origin/master と比べられない）。確認した commit か比べる"
   fi
@@ -106,7 +106,7 @@ if [ -e "$OP_PATH" ]; then
 else
   say "  installed copy: なし（新規）"
 fi
-say "sudoers  : $SUDOERS（root:wheel 0440）。中身は次の 1 行だけ："
+say "sudoers  : ${SUDOERS}（root:wheel 0440）。中身は次の 1 行だけ："
 say "  $LINE"
 say "（hermes として・password なし・この 1 つの path だけ。root にはならない。/bin/sh も env も許さない）"
 say "Task Hub の設定：$CONFIG の hermes_unattended を {\"enabled\": true} にする（前の設定は同じ folder に控えを残す）"
