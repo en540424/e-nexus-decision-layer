@@ -1,3 +1,4 @@
+# 2026-12-21：使わない（Human 決定）。代わりは root 所有の専用スクリプト hermes-op と 1 行の sudoers（deploy/macos/install-hermes-op.sh・docs/hermes-work.md §14）。この file は記録として残す。
 # ======================================================================================================================
 # 警告（先に読む）：この許可は強い。/bin/sh と /usr/bin/env は任意の引数を取る（sudoers では script の中身を縛れない）ので、
 #   この rule は「enexus の user で動く**どの process でも**（AI の session・拡張・他の script を含む）、hermes として**何でも**動かせる」と同じ強さになる。

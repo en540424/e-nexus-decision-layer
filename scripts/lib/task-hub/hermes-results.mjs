@@ -18,6 +18,7 @@ import { checkSpec, parseEnvelope } from './envelope.mjs';
 import { recordJobResult } from './hermes-jobs.mjs';
 import { readSmallFile } from './safe-read.mjs';
 import { TASK_ID_RE } from './store.mjs';
+import { isHermesJobTask } from './work-route.mjs';
 
 export const RESULT_MAX_BYTES = 16 * 1024;
 const RESULT_FIELDS = new Set(['v', 'task_id', 'status', 'summary']);
@@ -40,8 +41,10 @@ function checkResult(dir, name, store) {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some((k) => !RESULT_FIELDS.has(k))) return { ok: false, code: 'bad_shape' };
   if (raw.v !== 1 || raw.task_id !== taskId || !['done', 'failed'].includes(raw.status) || typeof raw.summary !== 'string') return { ok: false, code: 'bad_shape' };
   const task = store.readTask(taskId);
-  if (!task || task.intent !== 'hermes.task') return { ok: false, code: 'unknown_task' };
+  // hermes.task と、Jev が Hermes に振って渡した work.request（2026-12-21）。他の intent・Hermes に渡していない work.request は unknown_task
+  if (!task || !(task.intent === 'hermes.task' || task.intent === 'work.request')) return { ok: false, code: 'unknown_task' };
   if (task.state !== 'succeeded') return { ok: false, code: 'task_not_delivered' };
+  if (!isHermesJobTask(task)) return { ok: false, code: 'unknown_task' };
   // envelope と同じ関所（business は task のもの・intent は記録の形を借りるだけ）
   const parsed = parseEnvelope({ v: 1, idempotency_key: `hermes-result-${taskId}`, business: task.business, intent: 'note.record', params: { text: raw.summary } });
   if (!parsed.ok) return { ok: false, code: `summary_${parsed.code}` };

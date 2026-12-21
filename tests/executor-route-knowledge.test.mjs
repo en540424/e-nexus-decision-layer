@@ -56,7 +56,8 @@ test('Rules First の順序：Knowledge を見る rule は input だけの rule 
   loadKnowledgeRequirements();
   const firstK = RULES.findIndex((r) => Object.keys(r.when).some((k) => k.startsWith('knowledge_context')));
   assert.ok(firstK > 0);
-  assert.ok(RULES.slice(0, firstK).every((r) => r.id.startsWith('human-only-')), 'input だけの rule は Human-only だけ');
+  // 2026-12-21：input だけの rule は Human-only と work.request の振り分け（work-*・request_kind が在る input だけに一致）
+  assert.ok(RULES.slice(0, firstK).every((r) => r.id.startsWith('human-only-') || (r.id.startsWith('work-') && typeof r.when.request_kind === 'string')), 'input だけの rule は Human-only と work-* だけ');
   assert.ok(RULES.slice(firstK).every((r) => Object.keys(r.when).some((k) => k.startsWith('knowledge_context'))));
 });
 

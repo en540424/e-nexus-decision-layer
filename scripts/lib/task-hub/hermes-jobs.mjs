@@ -19,12 +19,14 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { TASK_ID_RE } from './store.mjs';
+import { isHermesJobTask } from './work-route.mjs';
 
 export const WORK_LOCK = 'hermes-work';
 /** 名前つきの排他の持ち主の最長（preflight＋実行の上限＋取り込み。これより長く持つ本物の持ち主は居ない） */
 export const WORK_LOCK_MAX_AGE_MS = 15 * 60_000;
-export const JOB_STATES = Object.freeze(['running', 'done', 'failed', 'timeout', 'no_result', 'result_rejected', 'interrupted', 'dismissed']);
-export const FINAL = new Set(['done', 'failed', 'dismissed']);
+export const JOB_STATES = Object.freeze(['running', 'done', 'failed', 'timeout', 'no_result', 'result_rejected', 'interrupted', 'dismissed', 'budget_hold']);
+/** budget_hold（2026-12-21）：上限の中で Jev が Hermes を選んだ依頼が、実行の前に月の上限に届いた＝実行しない。出し直すと確認カードになる。終わり */
+export const FINAL = new Set(['done', 'failed', 'dismissed', 'budget_hold']);
 /** running を置き土産と見なすまでの最短（hermes-work の実行の上限 120 秒＋止めるまで＋取り込み）。2026-11-13 独立監査 F6 */
 export const RUN_GRACE_MS = 4 * 60_000;
 export const RETRYABLE = new Set(['timeout', 'no_result', 'result_rejected', 'interrupted']);
@@ -74,6 +76,11 @@ export function startJob(store, task, { at, retry = false, runToken = null }) {
   const cur = store.readHermesJob(task.task_id);
   if (cur && cur.attempts >= MAX_ATTEMPTS) return null;
   return move(store, task, 'running', { from, event: 'hermes_started', at, patch: { run_token: typeof runToken === 'string' && /^[0-9a-f]{8,32}$/.test(runToken) ? runToken : null } });
+}
+
+/** 上限の中の実行（by: 'budget'）が、実行の前に月の上限に届いた（2026-12-21）。waiting から。依頼元へ budget_hold を返す（出し直すと確認カード） */
+export function holdForBudget(store, task, { at }) {
+  return move(store, task, 'budget_hold', { from: ['waiting'], event: 'hermes_budget_hold', code: 'budget_hold', at });
 }
 
 /** Human が実行せずに閉じる（waiting と RETRYABLE から）。依頼元へ dismissed を返す */
@@ -131,8 +138,9 @@ export function selectNext(store, { inbox, outbox, taskId = null, retry = false,
   const check = (id, again) => {
     const task = store.readTask(id);
     if (!task) return { code: 'not_found' };
-    if (task.intent !== 'hermes.task') return { code: 'not_hermes_task' };
+    if (task.intent !== 'hermes.task' && task.intent !== 'work.request') return { code: 'not_hermes_task' };
     if (task.state !== 'succeeded') return { code: 'not_delivered' };
+    if (!isHermesJobTask(task)) return { code: 'not_hermes_task' }; // work.request は Jev が Hermes に振って渡した物だけ（2026-12-21）
     if (!has(path.join(inbox, `${id}.json`))) return { code: 'not_delivered' };
     const j = store.readHermesJob(id);
     const state = j ? j.state : 'waiting';

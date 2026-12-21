@@ -15,6 +15,7 @@ import { createDecisionLayerEngine, createGateway, createMemoryMeter } from '../
 import { interpretEnvelope } from '../../../consumer-kit/node/interpret.mjs';
 import { DEFAULT_MAX_PARAMS_BYTES, INTENT_RE, checkSpec, isHint } from './envelope.mjs';
 import { ID_RE } from './wire.mjs';
+import { budgetFacts, hermesReady, REQUEST_KINDS, routeInput } from './work-route.mjs';
 
 export const CLASSES = Object.freeze(['auto', 'ai_check', 'human_required', 'forbidden']);
 const RANK = Object.freeze({ auto: 0, ai_check: 1, human_required: 2, forbidden: 3 });
@@ -51,6 +52,8 @@ export function loadCatalog(file = DEFAULT_CATALOG) {
     // 確認カード（2026-12-18・approval-card.mjs）：card は何を・どこで・何が変わるかの決まった文。card_approval: false はカードでの承認から外す（Mac の端末の承認だけ）
     if (i.card !== undefined && !(i.card && typeof i.card === 'object' && ['what', 'where', 'changes'].every((k) => typeof i.card[k] === 'string' && i.card[k].length >= 1 && i.card[k].length <= 300) && Object.keys(i.card).length === 3)) bad(`${name}.card`);
     if (i.card_approval !== undefined && typeof i.card_approval !== 'boolean') bad(`${name}.card_approval`);
+    // route（2026-12-21）：'work' だけ（誰が動くかを executor-route に聞く work.request）。auto には付けない（ai_check か human_required）
+    if (i.route !== undefined && !(i.route === 'work' && i.class !== 'auto')) bad(`${name}.route`);
   }
   return c;
 }
@@ -122,7 +125,7 @@ function summarize(envelope, interp) {
   return { status: envelope?.ok === true ? 'ok' : 'error', next: interp.next, reason: interp.reason, tier: d?.tier ?? null, executor: d?.outcome?.recommended_executor ?? null, rule: typeof d?.rationale === 'string' ? d.rationale.slice(0, 80) : null };
 }
 
-async function askGateway(gateway, intent, flags) {
+async function askGateway(gateway, intent, flags, extra = null) {
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), GATEWAY_TIMEOUT_MS);
   timer.unref?.();
@@ -130,7 +133,8 @@ async function askGateway(gateway, intent, flags) {
     const request = {
       contract_version: '1', decision_type: 'executor-route', application_id: GATEWAY_APPLICATION_ID, project_id: GATEWAY_PROJECT_ID,
       // input は構造情報だけ。依頼の summary・params は入れない（intent の名前が作業の説明）
-      input: { work_center: flags.work_center, execution_mode: flags.execution_mode, environment: flags.environment, ...Object.fromEntries(FLAG_BOOLS.map((k) => [k, flags[k]])), summary: intent },
+      // extra（2026-12-21・work.request）：Task Hub が計算した振り分けの事実（request_kind・hermes_ready・paid_budget）と、その依頼の paid_api。言葉は入れない
+      input: { work_center: flags.work_center, execution_mode: flags.execution_mode, environment: flags.environment, ...Object.fromEntries(FLAG_BOOLS.map((k) => [k, flags[k]])), ...(extra ?? {}), summary: intent },
     };
     const envelope = await Promise.race([
       gateway.decide(request, { via: 'sdk', signal: ac.signal }),
@@ -142,7 +146,16 @@ async function askGateway(gateway, intent, flags) {
   } finally { clearTimeout(timer); }
 }
 
-export function createPolicy({ catalog = loadCatalog(), config, gateway = defaultGateway() }) {
+/**
+ * work.request の振り分けの事実（2026-12-21）。store が無い呼び出し（exposure 等）は使用額を数えられない＝安全側（over）
+ */
+export function defaultWorkFacts({ config, store, now }) {
+  const ready = hermesReady(config);
+  const budget = store ? budgetFacts(store, now) : { spent_jpy: null, tripped: false, state: 'over' };
+  return { ready, budget };
+}
+
+export function createPolicy({ catalog = loadCatalog(), config, gateway = defaultGateway(), workFacts = defaultWorkFacts }) {
   // 削除は禁止（2026-12-07 Human 方針「削除は禁止・AI 作業領域にも適用」）：名前のどの区切りにも削除の語がある intent は台帳・config に関係なく forbidden（承認もできない）
   const prefixMatch = (intent) => DELETE_INTENT_RE.test(intent) || APPROVAL_INTENTS.test(intent) || catalog.forbidden_prefixes.some((p) => (p.endsWith('.') ? intent.startsWith(p) : intent === p || intent.startsWith(`${p}.`)));
   const entryOf = (intent) => catalog.intents[intent] ?? null;
@@ -185,7 +198,7 @@ export function createPolicy({ catalog = loadCatalog(), config, gateway = defaul
       return { ok: true };
     },
     /** 依頼を分類する。reject は task を作らない。params が台帳の形に合わない時は ok:true・invalid（intake が rejected の task にする） */
-    async classify({ source, channel, envelope }) {
+    async classify({ source, channel, envelope, store = null, now = Date.now() }) {
       const b = base({ source, channel, envelope });
       if (!b.ok) return b;
       if (b.class === 'forbidden') return { ok: true, class: 'forbidden', handler: null, reasons: b.reasons, catalog_class: b.entry?.class ?? 'forbidden', gateway: { status: 'skipped', reason: 'forbidden' }, entry: b.entry };
@@ -196,15 +209,27 @@ export function createPolicy({ catalog = loadCatalog(), config, gateway = defaul
       else if (b.entry?.params_schema && checkSpec(b.entry.params_schema, envelope.params)) invalid = 'params_invalid';
       const catalogClass = b.entry?.class ?? 'human_required';
       if (invalid) return { ok: true, class: b.class, handler: b.handler, reasons: [...reasons, invalid], catalog_class: catalogClass, gateway: { status: 'skipped', reason: invalid }, invalid, entry: b.entry };
-      const flags = b.entry?.flags ?? DEFAULT_FLAGS;
-      const g = await askGateway(gateway, envelope.intent, flags);
+      let flags = b.entry?.flags ?? DEFAULT_FLAGS;
+      // work.request（台帳の route: "work"・2026-12-21）：Duet の選んだ種類と Task Hub の事実を添えて、誰が動くかを executor-route（Jev）に決めさせる。
+      // 台帳の flags は全部 false（受け付け自体は何も変えない）。有料になりうる analyze だけ、この依頼の paid_api を true にして聞く（上限の外なら human＝カード）
+      let route = null;
+      if (b.entry?.route === 'work' && REQUEST_KINDS.includes(envelope.params?.kind)) {
+        let facts;
+        try { facts = workFacts({ config, store, now }); } catch { facts = { ready: false, budget: { spent_jpy: null, tripped: false, state: 'over' } }; }
+        const extra = routeInput({ kind: envelope.params.kind, ready: facts.ready, budget: facts.budget?.state });
+        flags = { ...flags, paid_api: extra.paid_api };
+        const { paid_api: _p, ...rest } = extra;
+        route = { kind: envelope.params.kind, hermes_ready: extra.hermes_ready, ...(extra.paid_budget ? { budget: { state: extra.paid_budget, spent_jpy: facts.budget?.spent_jpy ?? null } } : {}), input: rest };
+      }
+      const g = await askGateway(gateway, envelope.intent, flags, route ? route.input : null);
+      if (route) { route.executor = g.executor ?? null; route.rule = g.rule ?? null; delete route.input; }
       let cls = b.class;
       if (g.next === 'review') {
         // auto は全部の flag が false の時だけ残れる。ai_check は review なら Human
         if (!(cls === 'auto' && FLAG_BOOLS.every((k) => !flags[k]))) cls = tighter(cls, 'human_required');
       } else if (g.next !== 'candidate') cls = tighter(cls, 'human_required'); // human／stop／失敗は少なくとも Human
       if (cls !== b.class) reasons.push(`gateway_${g.next}`);
-      return { ok: true, class: cls, handler: b.handler, reasons, catalog_class: catalogClass, gateway: g, entry: b.entry };
+      return { ok: true, class: cls, handler: b.handler, reasons, catalog_class: catalogClass, gateway: g, entry: b.entry, ...(route ? { route } : {}) };
     },
   };
 }

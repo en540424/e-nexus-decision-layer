@@ -25,7 +25,7 @@ const INITIAL = Object.freeze({ forbidden: 'blocked', human_required: 'awaiting_
 
 async function admit({ source, channel, envelope, store, policy, now }) {
   let c;
-  try { c = await policy.classify({ source, channel, envelope }); } catch { c = { ok: true, class: 'human_required', handler: null, reasons: ['classifier_failed'], catalog_class: 'human_required', gateway: { status: 'error', next: 'human', reason: 'classifier_failed' }, entry: null }; }
+  try { c = await policy.classify({ source, channel, envelope, store, now }); } catch { c = { ok: true, class: 'human_required', handler: null, reasons: ['classifier_failed'], catalog_class: 'human_required', gateway: { status: 'error', next: 'human', reason: 'classifier_failed' }, entry: null }; }
   if (!c.ok) {
     store.audit({ event: 'intake_rejected', code: c.code }, now);
     if (NOTICE_CODES.has(c.code)) store.rejectNotice({ source, channel, idempotency_key: envelope.idempotency_key, code: c.code }, now);
@@ -35,7 +35,7 @@ async function admit({ source, channel, envelope, store, policy, now }) {
   const code = c.invalid ?? (state === 'blocked' ? 'forbidden_intent' : null);
   const made = store.createTask({
     source, channel, business: envelope.business, intent: envelope.intent, idempotency_key: envelope.idempotency_key, params: envelope.params, summary: envelope.summary, ...(envelope.raw_text ? { raw_text: envelope.raw_text } : {}),
-    class: c.class, handler: c.handler, decision: { reasons: c.reasons, catalog_class: c.catalog_class, gateway: c.gateway }, state, code,
+    class: c.class, handler: c.handler, decision: { reasons: c.reasons, catalog_class: c.catalog_class, gateway: c.gateway, ...(c.route ? { route: c.route } : {}) }, state, code,
     hint: c.invalid === 'params_invalid' ? c.entry?.usage : undefined, // 形の誤りで断った時だけ、台帳の呼び方の 1 行を添える（2026-11-16）
     content_digest: contentDigest({ source, business: envelope.business, intent: envelope.intent, params: envelope.params }),
     timeout_ms: c.entry?.timeout_ms ?? 10_000,

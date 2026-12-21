@@ -25,17 +25,19 @@
  */
 import { spawnSync } from 'node:child_process';
 import { createInterface } from 'node:readline/promises';
-import { lstatSync, mkdirSync, readdirSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, readdirSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { HERMES_OP_PATH, SECRET_SHAPE_SOURCE, opKinds } from './lib/hermes-op-build.mjs';
+import { HARD_CAP_JPY, MAX_RUNS_PER_DAY, PER_TASK_CAP_JPY } from './lib/task-hub/hermes-budget.mjs';
 import { inProcessCommand, LEGACY_WORK_HOME_REL, LOADER, sandboxArgs, WORK_HOME_NAME, WORK_LOCKED_DIRS, WORK_SOUL_MD } from './lib/hermes-sandbox.mjs';
 import { HANDLERS } from './lib/task-hub/handlers.mjs';
 import { businessServices } from './lib/task-hub/business-services.mjs';
 import { confirmCodeOf } from './lib/task-hub/approval.mjs';
 import { dismissJob, jobStatus, pgrepAlive, selectNext } from './lib/task-hub/hermes-jobs.mjs';
-import { approvalStale, inboxMatchesApproval, runWork } from './lib/task-hub/hermes-work.mjs';
+import { approvalStale, inboxMatchesApproval, RUN_SECONDS, runWork } from './lib/task-hub/hermes-work.mjs';
 import { createPolicy, loadCatalog, loadLocalConfig } from './lib/task-hub/policy.mjs';
 import { runOnce } from './lib/task-hub/runner.mjs';
 import { readSmallFile } from './lib/task-hub/safe-read.mjs';
@@ -53,13 +55,9 @@ const USAGE = `${HH}/work/work-run-usage.json`;
 const PROBE_USAGE = `${HH}/work/work-probe-usage.json`;
 const GATEWAY = 'gateway run --external-supervisor';
 const RSS_LIMIT_MIB = 2048;
-/** 無人の sudo の確かめ（必ず -u hermes・NOPASSWD の list に在る無害な command。-v は使わない）。引数は sudo の後ろ */
-export const HERMES_SUDO_PROBE = Object.freeze(['-n', '-u', HU, '-H', '/bin/test', '-d', '/']);
-/** 無人の入口の確かめ：hermes として /bin/test が password なしで動くか */
-export const sudoProbe = (run = spawnSync) => run('/usr/bin/sudo', [...HERMES_SUDO_PROBE], { stdio: 'ignore', timeout: 15_000 }).status === 0;
 const PROBE_SECONDS = 120; // 無効な鍵＝課金なし。in-process の起動は gateway の client より重い（taskpolicy -b・sandbox の中で __pycache__ を書けない）＝60 秒では足りない恐れ（監査 11-18 夜）
 const OUTBOX_READ_MAX = 64 * 1024;
-const SECRET_SHAPE = /sk-ant-[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{16,}|[0-9a-f]{64,}/g;
+const SECRET_SHAPE = new RegExp(SECRET_SHAPE_SOURCE, 'g');
 /** Anthropic が鍵を拒んだ印（\b401\b＝session_id 等の数字の中の 401 を拾わない。in-process の 401 は stdout の「rejected your API key」で出る：
  *  v0.22.4 agent/turn_failure_copy.py の _AUTH_COPY。監査 1・2） */
 const AUTH_ERROR = /\b401\b|authentication_error|invalid[ _-]?x-api[ _-]?key|rejected your API key/i;
@@ -284,7 +282,7 @@ export function productionLayout({ unattended = false } = {}) {
       const rss = sh('/bin/ps', ['-U', HU, '-o', 'rss=']).stdout.split('\n').reduce((a, x) => a + (Number(x.trim()) || 0), 0) / 1024;
       if (rss >= RSS_LIMIT_MIB) return 'hermes_rss_high';
       // 無人の実行は `sudo -v` を使わない（-v は enexus 自身の sudo の timestamp を更新する＝管理者の sudo が password なしになりうる・2026-12-18）。hermes としての無害な command で確かめる
-      if (unattended) { if (!ok(sh('/usr/bin/sudo', [...HERMES_SUDO_PROBE]))) return 'sudo_failed'; } else if (!ok(sh('/usr/bin/sudo', ['-n', '-v']))) return 'sudo_failed'; // password は run の初めに聞いた（排他を取る前）
+      if (!unattended && !ok(sh('/usr/bin/sudo', ['-n', '-v']))) return 'sudo_failed'; // password は run の初めに聞いた（排他を取る前）
       return null;
     },
     /** hermes が読めてはいけない Mac の user の場所 */
@@ -295,6 +293,30 @@ export function productionLayout({ unattended = false } = {}) {
 /** sandbox の path（本番は productionParams と同じ値になる：tests/hermes-chain-20261118.test.mjs） */
 export function layoutParams(L, { request, brief, result, usage }) {
   return { USERS_ROOT: L.usersRoot, HERMES_ROOT: L.root, WORK_HOME: L.workHome, LOCAL_BIN: `${L.home}/.local/bin`, USAGE_FILE: usage, REQUEST: request, BRIEF: brief, RESULT: result, SYSTEM_TMP: L.systemTmp };
+}
+
+/** outbox の読み・一覧・隔離（macSys と opSys で共通）。readSafe は symlink・FIFO・大きすぎる file で null */
+function outboxHelpers({ store, outbox }) {
+  const readSafe = (n) => { try { return Buffer.from(readSmallFile(path.join(outbox, n), OUTBOX_READ_MAX), 'utf8'); } catch { return null; } };
+  return {
+    readSafe,
+    listOutbox: () => readdirSync(outbox),
+    /** outbox の file を store の hermes-quarantine/ へ移す（普通の小さい file は写してから消す。symlink・FIFO・大きすぎる file は写さずに消す） */
+    quarantineOutbox: (n, why) => {
+      if (!/^[A-Za-z0-9._-]{1,200}$/.test(n)) return;
+      try {
+        const b = readSafe(n);
+        if (b) {
+          const dir = store.path('hermes-quarantine');
+          mkdirSync(dir, { recursive: true, mode: 0o700 });
+          writeFileSync(path.join(dir, `${new Date().toISOString().replace(/[:.]/g, '')}-${why}-${n}`), b, { mode: 0o600 });
+        }
+        const st = lstatSync(path.join(outbox, n), { throwIfNoEntry: false });
+        if (st?.isDirectory()) rmdirSync(path.join(outbox, n)); // 空のフォルダだけ（中身が在れば消さない・Human が見る）
+        else if (st) unlinkSync(path.join(outbox, n));
+      } catch { /* 消せない時は次の実行の前の一覧に残る（取り込まない） */ }
+    },
+  };
 }
 
 /** macOS の実装（sudo・sandbox-exec・hermes）。lib/task-hub/hermes-work.mjs の runWork が使う */
@@ -308,7 +330,7 @@ export function macSys({ store, log, outbox, unattended = false, layout = produc
   const params = (ctx, usage) => layoutParams(L, { request: ctx.inboxFile, brief: ctx.briefFile ?? '/nonexistent/brief.json', result: ctx.outboxFile, usage });
   const boxed = (ctx, seconds, cmd, { probe = true, usage = L.probeUsage } = {}) => [...envFor(ctx, probe), '/usr/bin/perl', '-e', LOADER, `${L.root}/.env`, String(seconds), `${L.workHome}/cwd`,
     '/usr/bin/sandbox-exec', ...sandboxArgs(params(ctx, usage)), ...cmd];
-  const readSafe = (n) => { try { return Buffer.from(readSmallFile(path.join(outbox, n), OUTBOX_READ_MAX), 'utf8'); } catch { return null; } };
+  const { readSafe, listOutbox, quarantineOutbox } = outboxHelpers({ store, outbox });
   let launch = null; // Hermes の in-process の起動（preflight が sandbox の中で決める・exec はこれだけを使う）
   const notes = [];
   const note = (m) => { notes.push(m); log(m); };
@@ -404,24 +426,122 @@ export function macSys({ store, log, outbox, unattended = false, layout = produc
       asHermes(['/bin/rm', '-f', L.usage]);
       try { return JSON.parse(r.stdout); } catch { return null; }
     },
-    listOutbox: () => readdirSync(outbox),
+    listOutbox,
     readOutbox: readSafe,
-    /** outbox の file を store の hermes-quarantine/ へ移す（普通の小さい file は写してから消す。symlink・FIFO・大きすぎる file は写さずに消す） */
-    quarantineOutbox: (n, why) => {
-      if (!/^[A-Za-z0-9._-]{1,200}$/.test(n)) return;
-      try {
-        const b = readSafe(n);
-        if (b) {
-          const dir = store.path('hermes-quarantine');
-          mkdirSync(dir, { recursive: true, mode: 0o700 });
-          writeFileSync(path.join(dir, `${new Date().toISOString().replace(/[:.]/g, '')}-${why}-${n}`), b, { mode: 0o600 });
-        }
-        const st = lstatSync(path.join(outbox, n), { throwIfNoEntry: false });
-        if (st?.isDirectory()) rmdirSync(path.join(outbox, n)); // 空のフォルダだけ（中身が在れば消さない・Human が見る）
-        else if (st) unlinkSync(path.join(outbox, n));
-      } catch { /* 消せない時は次の実行の前の一覧に残る（取り込まない） */ }
-    },
+    quarantineOutbox,
     killStragglers: (ctx) => { asHermes(['/usr/bin/pkill', '-KILL', '-f', `run ${ctx.runToken}`]); },
+    alive: (job) => pgrepAlive(job),
+  };
+}
+
+const PROBE_CACHE_FILE = 'hermes-op-probe.json';
+const PROBE_CACHE_MS = 6 * 3600 * 1000;
+/**
+ * hermes-op（root 所有の専用 perl）を `sudo -n -u hermes <path> <sub-command> ...` で呼ぶ。戻り値は { code, ... }（出力の最後の 1 行の JSON）。
+ * 呼べない・形が違う時は { code: 'op_unavailable' }。test は同じ形の関数（生成した perl を /usr/bin/perl -T で直接動かす）を渡す。
+ */
+export function opRunnerSudo(run = spawnSync) {
+  return (args, { timeoutMs = 60_000 } = {}) => {
+    const r = run('/usr/bin/sudo', ['-n', '-u', HU, HERMES_OP_PATH, ...args], { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'ignore'] });
+    return parseOpOutput(r);
+  };
+}
+export function parseOpOutput(r) {
+  const line = String(r?.stdout ?? '').split('\n').map((l) => l.trim()).filter(Boolean).pop();
+  try { const j = JSON.parse(line ?? ''); if (j && typeof j === 'object' && !Array.isArray(j) && 'code' in j) return j; } catch { /* 下 */ }
+  return { code: 'op_unavailable' };
+}
+
+/**
+ * hermes-op が入っているか（無人の入口の確かめ）：file が在る・root 所有・group/other が書けない・親の dir も root 所有で group/other が書けない・
+ * `sudo -n -u hermes <path> ping` が ok を返す。password は聞かない。
+ */
+export function opInstalled({ run = opRunnerSudo(), stat = lstatSync, file = HERMES_OP_PATH } = {}) {
+  try {
+    const f = stat(file);
+    if (!f.isFile() || f.uid !== 0 || (f.mode & 0o022) !== 0) return false;
+    for (let d = path.dirname(file); ; d = path.dirname(d)) {
+      const s = stat(d);
+      if (!s.isDirectory() || s.uid !== 0 || (s.mode & 0o022) !== 0) return false;
+      if (d === '/') break;
+    }
+  } catch { return false; }
+  return run(['ping'], { timeoutMs: 15_000 })?.code === 'ok';
+}
+
+/**
+ * 無人の実行の sys（2026-12-21）：hermes に触る所は全部 hermes-op に任せる（sudo は hermes-op の 1 つの path だけ）。enexus 側は host の確かめ
+ * （メモリ・常駐・rss。sudo なし）と、台帳の上限の先読み・課金なしの起動の確かめの 6 時間の cache・結果の取り込みだけ。
+ * 上限・止めの印・台帳は hermes-op（hermes 所有）が守る＝ここは先に止めるだけ。
+ */
+export function opSys({ store, log, outbox, layout = productionLayout({ unattended: true }), run = opRunnerSudo(), hostCheck = null, now = () => Date.now() }) {
+  const L = layout;
+  const sh = (cmd, args, opts = {}) => spawnSync(cmd, args, { encoding: 'utf8', timeout: 30_000, maxBuffer: 4 * 1024 * 1024, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'], ...opts });
+  const ok = (r) => r.status === 0 && !r.error;
+  const { readSafe, listOutbox, quarantineOutbox } = outboxHelpers({ store, outbox });
+  const codeOf = (r) => (/^[a-z0-9_]{1,40}$/.test(r?.code ?? '') ? r.code : 'failed');
+  const notes = [];
+  let lastUsage = null;
+  const cachePath = () => store.path(PROBE_CACHE_FILE);
+  const cacheHit = (sha) => {
+    try {
+      const c = JSON.parse(readFileSync(cachePath(), 'utf8'));
+      return typeof sha === 'string' && c?.launch_sha === sha && Number.isFinite(c.at) && now() - c.at >= 0 && now() - c.at < PROBE_CACHE_MS;
+    } catch { return false; }
+  };
+  return {
+    async preflight(task, ctx) {
+      notes.length = 0;
+      clearRunLogs(store, task.task_id);
+      let r;
+      try { r = await this.preflightSteps(task, ctx); } catch (e) { r = { ok: false, code: 'preflight_exception' }; notes.push(`exception: ${String(e?.message ?? e).slice(0, 300)}`); }
+      keepLog(store, `${task.task_id}-preflight`, JSON.stringify({ at: new Date(now()).toISOString(), result: r, notes }, null, 1));
+      return r;
+    },
+    async preflightSteps(task, ctx) {
+      lastUsage = null;
+      const kind = ctx.kind ?? 'none';
+      if (!opKinds().includes(kind)) return { ok: false, code: 'kind_unknown' };
+      const host = (hostCheck ?? L.hostCheck)(sh, ok);
+      if (host) return { ok: false, code: host };
+      const sp = run(['spend']);
+      if (sp.code !== 'ok') return { ok: false, code: codeOf(sp) === 'ok' ? 'op_unavailable' : codeOf(sp) };
+      if (sp.tripped) return { ok: false, code: 'budget_tripped' };
+      if (!(sp.month_jpy >= 0) || sp.month_jpy + PER_TASK_CAP_JPY > HARD_CAP_JPY) return { ok: false, code: 'hard_cap' };
+      if (!(sp.runs_24h < MAX_RUNS_PER_DAY)) return { ok: false, code: 'rate_limited' };
+      const ck = run(['check', task.task_id, ctx.runToken], { timeoutMs: 240_000 });
+      if (ck.code !== null) { notes.push(`check: ${String(ck.tail ?? '').slice(0, 2000)}`); return { ok: false, code: codeOf(ck) }; }
+      if (cacheHit(ck.launch_sha)) { notes.push('probe: skipped (cache)'); return { ok: true }; }
+      log(`課金なしの起動の確かめ（無効な鍵で Hermes を sandbox の中で起動。最大 ${L.probeSeconds} 秒）`);
+      const since = now();
+      const p = run(['probe', task.task_id, ctx.runToken], { timeoutMs: (L.probeSeconds + 150) * 1000 });
+      if (p.code !== null && p.exit === undefined) { notes.push(`probe: ${String(p.tail ?? '').slice(0, 2000)}`); return { ok: false, code: codeOf(p) }; }
+      keepLog(store, `${task.task_id}-probe`, `exit ${p.exit} signal ${p.signal ?? ''}\n${p.stdout_tail}\n--- stderr ---\n${p.stderr_tail}\n--- usage ---\n${p.usage_text}`);
+      const pc = classifyProbe({ status: p.exit ?? null, signal: p.signal ?? null, error: p.timed_out ? 'timeout' : undefined, stdout: p.stdout_tail, stderr: p.stderr_tail }, p.usage_text);
+      if (pc) {
+        const d = run(['diag']);
+        if (d.code === 'ok') keepLog(store, `${task.task_id}-probe-diag`, d.text);
+        if (L.keepDenials) keepDenials(store, `${task.task_id}-probe-denials`, since);
+        return { ok: false, code: pc };
+      }
+      if (p.code) return { ok: false, code: codeOf(p) };
+      try { writeFileSync(cachePath(), JSON.stringify({ at: now(), launch_sha: p.launch_sha }), { mode: 0o600 }); } catch { /* 残せなければ毎回確かめる */ }
+      return { ok: true };
+    },
+    async exec(task, ctx) {
+      const seconds = L.runSeconds ?? RUN_SECONDS;
+      const r = run(['run', task.task_id, ctx.runToken, ctx.kind ?? 'none'], { timeoutMs: (seconds + 90) * 1000 });
+      if (r.code !== 'ran') { keepLog(store, task.task_id, `hermes-op run: ${codeOf(r)}${r.tail ? `\n${r.tail}` : ''}`); return { exit: 70, signal: null, timedOut: false }; }
+      keepLog(store, task.task_id, `exit ${r.exit} signal ${r.signal ?? ''}\n${r.stdout_tail}\n--- stderr ---\n${r.stderr_tail}\ncost_jpy ${r.cost_jpy} month_jpy ${r.month_jpy}${r.tripped ? ` TRIPPED ${r.tripped_reason}` : ''}`);
+      lastUsage = r.usage ?? null;
+      if (r.tripped) log(`注意：hermes-op が自動の実行を止めた（${r.tripped_reason}）。戻すのは Human`);
+      return { exit: r.exit ?? null, signal: r.signal ?? null, timedOut: r.timed_out === true };
+    },
+    readUsage() { const u = lastUsage; lastUsage = null; return u; },
+    listOutbox,
+    readOutbox: readSafe,
+    quarantineOutbox,
+    killStragglers: () => {}, // hermes-op が自分の process group ごと止める
     alive: (job) => pgrepAlive(job),
   };
 }
@@ -479,7 +599,7 @@ async function deliver({ store, configPath, out }) {
 /** 無人の実行の最後の 1 行（task-hub-cycle の step が code を読む。本文・params は出さない） */
 const unattendedEnd = (out, code, task_id) => { out(JSON.stringify({ component: 'edl-hermes-unattended', code, ...(task_id ? { task_id } : {}) })); };
 /** 問題ではない終わり方（exit 0）。sudo_not_configured・preflight_* 等は Human が直す物＝exit 1 */
-const UNATTENDED_QUIET = new Set(['unattended_disabled', 'nothing', 'not_connected', 'busy', 'approval_stale', 'done', 'failed', 'result_waiting']);
+const UNATTENDED_QUIET = new Set(['unattended_disabled', 'budget_hold', 'nothing', 'not_connected', 'busy', 'approval_stale', 'done', 'failed', 'result_waiting']);
 
 /**
  * 無人の実行（2026-12-18・docs/hermes-work.md §13）：config の hermes_unattended.enabled の時だけ、承認済み・期限内（24 時間以内）の 1 件を、端末も password も無しで有料実行する。
@@ -490,13 +610,13 @@ async function unattendedRun({ a, store, config, out, makeSys, sudoCheck }) {
   if (config.hermes_unattended?.enabled !== true) return end('unattended_disabled');
   if (typeof config.hermes_inbox !== 'string' || typeof config.hermes_outbox !== 'string') return end('not_connected');
   if (!sudoCheck()) return end('sudo_not_configured');
-  const r = await runWork({ store, config, sys: (makeSys ?? macSys)({ store, log: () => {}, outbox: config.hermes_outbox, unattended: true }), taskId: a.task, unattended: true, log: () => {} });
+  const r = await runWork({ store, config, sys: (makeSys ?? opSys)({ store, log: () => {}, outbox: config.hermes_outbox, unattended: true }), taskId: a.task, unattended: true, log: () => {} });
   const code = r.code === 'unattended_refused' ? 'unattended_refused' : r.code;
   // 結果は次の 5 分の回の push が依頼元へ返す（cycle の最後の段）。単独で呼んだ時も同じ（ここでは通信しない）
   return end(code, r.task_id);
 }
 
-export async function main(argv, { out = (s) => console.log(s), err = (s) => console.error(s), isTTY = Boolean(process.stdin.isTTY && process.stdout.isTTY), sudoValidate = () => spawnSync('/usr/bin/sudo', ['-v'], { stdio: 'inherit' }).status === 0, ask = null, makeSys = null, sudoCheck = () => sudoProbe() } = {}) {
+export async function main(argv, { out = (s) => console.log(s), err = (s) => console.error(s), isTTY = Boolean(process.stdin.isTTY && process.stdout.isTTY), sudoValidate = () => spawnSync('/usr/bin/sudo', ['-v'], { stdio: 'inherit' }).status === 0, ask = null, makeSys = null, sudoCheck = () => opInstalled() } = {}) {
   let a;
   try { a = parse(argv); } catch (e) { err(e.message); return 2; }
   const dir = path.resolve(a.store ?? DEFAULT_STORE);

@@ -72,6 +72,28 @@
         "irreversible": {
           "type": "boolean"
         },
+        "request_kind": {
+          "type": "string",
+          "enum": [
+            "status",
+            "find",
+            "analyze",
+            "code"
+          ],
+          "description": "Task Hub の work.request（2026-12-21・Human 決定「Duet には普通の言葉で頼む。Hermes を使うかは Jev が決める」）の依頼の種類。Duet が言葉から選ぶ：status＝状況を知りたい／find＝探したい／analyze＝調べて・まとめて・考えて（Mac の記録を読む仕事）／code＝Mac mini の Claude Code に作業させたい。どの executor が動くかは下の rules（Jev）が決める"
+        },
+        "hermes_ready": {
+          "type": "boolean",
+          "description": "このノードで Hermes を無人で動かせるか（Task Hub の config の hermes_unattended が有効・inbox／outbox が在る・root 所有の専用スクリプト hermes-op が入っている）。Task Hub が計算する事実"
+        },
+        "paid_budget": {
+          "type": "string",
+          "enum": [
+            "within",
+            "over"
+          ],
+          "description": "Hermes の有料の実行の月の上限（2026-12-21 Human 決定：Haiku だけ・月 1,000 円）に、この 1 件の上限を足しても収まるか（within）・超えそうか（over）。Task Hub が記録から計算する事実（scripts/lib/task-hub/hermes-budget.mjs）"
+        },
         "summary": {
           "type": "string",
           "maxLength": 200,
@@ -100,9 +122,10 @@
             "codex",
             "cursor",
             "hermes",
+            "task-hub",
             "human"
           ],
-          "description": "registries/agents.json の type=executor の id、または human（AI の executor へ振らない）"
+          "description": "registries/agents.json の type=executor の id、または human（AI の executor へ振らない）。task-hub＝Mac mini の Task Hub がその場の読むだけの handler で答える（2026-12-21）"
         },
         "human_review_required": {
           "type": "boolean"

@@ -25,6 +25,8 @@ import { GDRIVE_HANDLERS } from './gdrive-handlers.mjs';
 import { GDRIVE_ARTIFACT_HANDLERS } from './gdrive-artifact-handlers.mjs';
 import { CLAUDE_SESSION_HANDLER } from './claude-session-handler.mjs';
 import { hostMetrics } from '../host-metrics.mjs';
+import { hermesWorkOf, isHermesJobTask } from './work-route.mjs';
+import { makeWorkRequestHandler } from './work-handler.mjs';
 
 export { fail, HandlerError };
 
@@ -57,7 +59,7 @@ const DAY_MS = 86_400_000;
 function hermesCounts(store, business, now) {
   const c = { waiting: 0, running: 0, done_24h: 0, problem_24h: 0 };
   for (const t of store.listTasks({ business })) {
-    if (t.intent !== 'hermes.task' || t.state !== 'succeeded') continue;
+    if (!isHermesJobTask(t)) continue; // hermes.task と、Jev が Hermes に振った work.request（2026-12-21）
     const s = jobStatus(store, t.task_id);
     const j = s === 'waiting' ? null : store.readHermesJob(t.task_id);
     const recent = j && now - Date.parse(j.updated_at) <= DAY_MS;
@@ -112,7 +114,7 @@ const VIEWS = Object.freeze({
   awaiting_approval: (t) => t.state === 'awaiting_approval',
   failed: (t) => ['failed', 'blocked', 'stopped', 'expired', 'rejected'].includes(t.state),
   succeeded: (t) => t.state === 'succeeded',
-  hermes: (t) => t.intent === 'hermes.task',
+  hermes: (t) => t.intent === 'hermes.task' || isHermesJobTask(t),
 });
 /**
  * view の別名（2026-11-16）。依頼元は LLM の Bot で、台帳の語を知らないまま普通の語で呼ぶ：本番で `{}` と `{"view":"pending"}` が失敗した。
@@ -129,7 +131,7 @@ export const VIEW_SUMMARY_ITEMS = 5;
 export const VIEW_SUMMARY_CHARS = 200;
 /** hermes.task の Hermes の状態（と結果の要約：その依頼元へ板で返したものと同じ文） */
 function hermesOf(store, t) {
-  if (t.intent !== 'hermes.task' || t.state !== 'succeeded') return undefined;
+  if (!isHermesJobTask(t)) return undefined;
   const status = jobStatus(store, t.task_id);
   const note = store.readRecords(t.business, 'notes').get(`hermes:${t.task_id}`);
   return { status, ...(typeof note?.text === 'string' && (status === 'done' || status === 'failed') ? { summary: note.text } : {}) };
@@ -272,7 +274,7 @@ export function opsReviewContext({ task, store, config, now }) {
   const row = (t) => {
     let h = null;
     let hermes;
-    if (t.intent === 'hermes.task' && t.state === 'succeeded') {
+    if (isHermesJobTask(t)) {
       try { h = store.readHermesJob(t.task_id); hermes = h ? opsCode(h.state) : 'waiting'; } catch { hermes = 'unknown'; } // 壊れた記録 1 つで依頼全体を失敗にしない（監査 F8）
     }
     return {
@@ -294,10 +296,11 @@ export function opsReviewContext({ task, store, config, now }) {
   // ここに来るのは runtime が大きすぎる時だけ（code の数は上で限った）。水準と PAUSE は残す
   return { kind: 'ops_review', generated_at: iso(now), truncated: true, paused, runtime: runtime ? { available: runtime.available, overall: runtime.overall } : null };
 }
-const HERMES_CONTEXTS = Object.freeze({ ops_review: opsReviewContext });
+// work（2026-12-21・work.request の analyze）：同じ Task Hub の状況を添える（使うかは依頼の言葉しだい＝KIND_GUIDES.work）
+const HERMES_CONTEXTS = Object.freeze({ ops_review: opsReviewContext, work: opsReviewContext });
 
 /** 休眠中：設定された inbox のフォルダが「もう在る」時だけ、承認済みの依頼を 1 ファイル書く。フォルダは作らない */
-const hermesTask = ({ task, store, config, now }) => {
+const hermesTask = ({ task, store, config, now, authorization = null }) => {
   const dir = config.hermes_inbox;
   let ok = false;
   try { ok = Boolean(dir) && path.isAbsolute(dir) && !lstatSync(dir).isSymbolicLink() && statSync(dir).isDirectory(); } catch { ok = false; }
@@ -309,14 +312,18 @@ const hermesTask = ({ task, store, config, now }) => {
   const file = path.join(real, `${task.task_id}.json`);
   if (existsSync(file)) return { result: { delivered: true, already: true, hermes: { status: 'waiting' } } };
   // 依頼の種類があれば、決まった形の状況を添える（作れなければ渡さない＝失敗で返す。種類の無い依頼は今までどおり）
-  const kind = task.params.kind;
+  // work.request（2026-12-21）は依頼の言葉を body に・kind は 'work'（work-route.mjs の hermesWorkOf）
+  const work = hermesWorkOf(task);
+  const kind = work.kind;
   let context;
   if (kind !== undefined) {
     if (!Object.hasOwn(HERMES_CONTEXTS, kind)) throw fail('params_kind_unknown', { expected: true });
     context = HERMES_CONTEXTS[kind]({ task, store, config, now });
   }
   const tmp = path.join(real, `.${task.task_id}.${randomBytes(4).toString('hex')}.tmp`);
-  const doc = { v: 1, task_id: task.task_id, business: task.business, title: task.params.title, body: task.params.body, ...(kind !== undefined ? { kind, context } : {}), approval_record: task.approval ? { at: task.approval.at, digest: task.approval.digest } : null };
+  // authorization（2026-12-21・work.request）：上限の中で Jev が Hermes を選んだ時は by: 'budget'（Human の承認ではない・Human が決めた月の上限の中の実行）
+  const doc = { v: 1, task_id: task.task_id, business: task.business, title: work.title, body: work.body, ...(kind !== undefined ? { kind, context } : {}), approval_record: task.approval ? { at: task.approval.at, digest: task.approval.digest } : null,
+    ...(authorization?.by === 'budget' ? { authorization: { by: 'budget', at: authorization.at, digest: authorization.digest } } : {}) };
   // 0640：inbox のフォルダの group（Human が hermes を入れた group にする。macOS は新しい file がフォルダの group を継ぐ）だけが読める。other は読めない
   const fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o640);
   try {
@@ -330,6 +337,9 @@ const hermesTask = ({ task, store, config, now }) => {
   return { result: { delivered: true, hermes: { status: 'waiting' } } };
 };
 
+/** 試験用（2026-12-21）：work.request の handler を差し替えの事実で組む時に、同じ inbox への書きを使う */
+export const deliverHermesWork = (ctx) => hermesTask(ctx);
+
 export const HANDLERS = Object.freeze({
   'status.query': { resumable: false, run: statusQuery },
   'task.status': { resumable: false, run: taskStatus },
@@ -339,6 +349,8 @@ export const HANDLERS = Object.freeze({
   'note.record': { resumable: true, run: noteRecord }, // task_id で重複しない
   'hermes.task': { resumable: false, run: hermesTask }, // 外へ渡す：途中で止まったら二度書かない（Human が見る）
   'claude.session.start': CLAUDE_SESSION_HANDLER, // 2026-12-18：承認の後だけ、Mac mini の Claude Code の新しい session を background で始める（権限は default・docs/claude-code-remote.md）
+  // 2026-12-21：Duet の普通の言葉の入口。誰が動くかは受け付けの時に Jev が決めた（task.decision.route）。Hermes へは hermes.task と同じ inbox の書き
+  'work.request': makeWorkRequestHandler({ handlers: () => HANDLERS, deliverToHermes: (ctx) => hermesTask(ctx) }),
   ...BUSINESS_HANDLERS,
   ...VAULT_HANDLERS, // 2026-12-07：Vault を読むだけ（origin/master・config.vault の範囲）
   ...FILE_HANDLERS, // 2026-12-07：Mac の許可した folder を読む・AI 作業領域へ下書き（config.files の範囲）

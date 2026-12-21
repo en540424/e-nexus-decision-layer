@@ -86,6 +86,14 @@
       "usage": "params: {\"prompt\":\"<1-2000 chars: what Claude Code should do>\",\"name\":\"<optional name 1-60 chars, starts with a letter or digit>\",\"folder\":\"<optional: e-nexus-runtime (default) | e-nexus-decision-layer>\"}. No other keys. It runs only after the human approves it.",
       "note": "2026-12-18 Human 決定（Duet から Mac mini の Claude Code を使う）。承認の後、Mac mini の Claude Code の新しいセッションを background で始める（Remote Control つき＝claude.ai/code と Duet に出る）。権限は default（道具ごとに Human が画面で許可）。Human-only（deploy・SSH・Secret・課金・本番DB・force push）は Claude Code の側の規則のまま"
     },
+    "work.request": {
+      "card": {"what": "Mac mini で依頼の仕事をする（Jev が Human の確認を求めた。kind が analyze なら Hermes の月の上限〈1,000 円〉を超えそうな 1 件）", "where": "Mac mini・analyze は Hermes（sandbox の中・hermes ユーザー・Haiku）、status・find は Task Hub が読むだけ。code（Claude Code）はカードでは始めない", "changes": "analyze：Anthropic API を少額使う（Haiku・1 件 数円）。押すとこの 1 件だけ上限を超えて動く。結果は Task Hub の記録と Duet へ返るだけ。送信・削除・deploy・Secret はできない"},
+      "class": "ai_check", "handler": "work.request", "timeout_ms": 55000, "route": "work",
+      "flags": { "work_center": "operations", "execution_mode": "interactive", "environment": "dev", "touches_secrets": false, "paid_api": false, "external_send": false, "production_change": false, "irreversible": false },
+      "params_schema": {"type": "object", "required": ["request", "kind"], "additionalProperties": false, "properties": {"request": {"type": "string", "minLength": 1, "maxLength": 2000}, "kind": {"type": "string", "enum": ["status", "find", "analyze", "code"]}, "query": {"type": "string", "minLength": 1, "maxLength": 100}}},
+      "usage": "params: {\"request\":\"<the user's words, 1-2000 chars>\",\"kind\":\"status|find|analyze|code\",\"query\":\"<find only: 1-100 chars, the words to search>\"}. status=state, find=search files, analyze=look into/summarize, code=Claude Code session.",
+      "note": "2026-12-21 Human 決定（Duet には普通の言葉で頼む・Hermes を使うかは Jev が決める）。Duet は言葉と種類だけ。誰が動くか（Task Hub がその場で／Hermes／Mac mini の Claude Code／確認カード）は executor-route の work-*（policy.mjs が hermes_ready・paid_budget を添えて聞く）。kind は業務の business_intents で許された物だけ（find＝その業務で許された検索・analyze の Hermes＝hermes.task・code＝claude.session.start が許されている時）。台帳の flags は全部 false（受け付けは何も変えない）。有料になりうる analyze だけ、この依頼の paid_api を true にして聞く（上限の外は human＝カード）"
+    },
     "dropbox.pdf.fetch": {
       "card": {"what": "Dropbox の PDF を 1 つ Mac の手元へ写す", "where": "Mac mini・Task Hub（Dropbox は読むだけ）", "changes": "Mac の手元に写しが 1 つ増える。Dropbox の原本・共有・送信は変わらない"},
       "class": "human_required", "handler": "dropbox.pdf.fetch", "timeout_ms": 60000,

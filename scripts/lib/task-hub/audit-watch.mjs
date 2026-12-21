@@ -7,6 +7,7 @@ import path from 'node:path';
 import { existsSync, readdirSync } from 'node:fs';
 import { readJsonSafe, readSmallFile } from './safe-read.mjs';
 import { verifyAuditLines } from './store.mjs';
+import { isHermesJobTask } from './work-route.mjs';
 
 export const AUDIT_WATCH_ID = 'task_hub_audit';
 /** 見張りの 1 回で読む上限（host-health の時間の枠を守る）。store の上限（256 MB）より小さい。超えたら warn で知らせる */
@@ -104,7 +105,7 @@ export function taskHubWorkItems(dir, now = Date.now()) {
     const jobs = new Map(readDirJson(path.join(dir, 'hermes-jobs')).map((j) => [j.task_id, j]));
     const h = new Set();
     for (const t of tasks) {
-      if (t.intent !== 'hermes.task' || t.state !== 'succeeded') continue;
+      if (!isHermesJobTask(t)) continue; // hermes.task と、Jev が Hermes に振った work.request（2026-12-21）
       const j = jobs.get(t.task_id);
       if (!j) { if (now - Date.parse(t.updated_at) > DAY_MS) h.add('not_run'); continue; }
       if (j.state === 'running' && now - Date.parse(j.started_at) > STUCK_MS) h.add('stuck');
@@ -112,7 +113,7 @@ export function taskHubWorkItems(dir, now = Date.now()) {
     }
     const order = ['stuck', 'not_run', ...HERMES_PROBLEMS];
     const codes = order.filter((c) => h.has(c));
-    if (jobs.size || tasks.some((t) => t.intent === 'hermes.task')) items.push({ id: HERMES_JOBS_WATCH_ID, level: codes.length ? 'warn' : 'ok', value: codes.length ? codes.join(',') : 'ok', kind: 'state' });
+    if (jobs.size || tasks.some((t) => t.intent === 'hermes.task' || isHermesJobTask(t))) items.push({ id: HERMES_JOBS_WATCH_ID, level: codes.length ? 'warn' : 'ok', value: codes.length ? codes.join(',') : 'ok', kind: 'state' });
     return items;
   } catch {
     return [{ id: QUEUE_WATCH_ID, level: 'warn', value: 'check_failed', kind: 'state' }];

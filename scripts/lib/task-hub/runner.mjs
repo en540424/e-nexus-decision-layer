@@ -37,12 +37,18 @@ export const QUICK_INTENTS = new Set([
   // 2026-12-12 Human 指示：Google Drive の読み取り（read は dropbox.read と同じ取り出し＝10 MiB・OCR 5 page まで・timeout 45 秒）と成果物のリンク。
   // 書く物（gdrive.work.copy・artifact.save・artifact.revise）は 5 分の回のまま（draft.write と同じ）
   'gdrive.list', 'gdrive.search', 'gdrive.read', 'gdrive.artifact.link',
+  // 2026-12-21 Human 決定（返事を速く・Duet には普通の言葉で）：work.request。status・find は読むだけ、analyze は Hermes の inbox へ 1 件渡すだけ（実行は hermes-auto）、
+  // code は Claude Code の session を始めるだけ（道具は画面で許可）。5 分の回を待たせない
+  'work.request',
 ]);
+/** quick 回でも、Human がカードか端末で承認した後（承認が内容と合い期限内）なら走らせてよい intent（2026-12-21：承認してから 5 分待たせない） */
+export const QUICK_APPROVED_INTENTS = new Set(['work.request', 'claude.session.start']);
 export function quickEligible(task, handler) {
   if (!task || task.state !== 'queued' || !handler) return false;
-  if (!QUICK_INTENTS.has(String(task.intent ?? ''))) return false;
-  if (task.class !== 'auto' && task.class !== 'ai_check') return false;
-  if (needsApproval(task)) return false;
+  if (!QUICK_INTENTS.has(String(task.intent ?? '')) && !QUICK_APPROVED_INTENTS.has(String(task.intent ?? ''))) return false;
+  if (needsApproval(task)) {
+    if (!(QUICK_APPROVED_INTENTS.has(task.intent) && task.approval && approvalProblem(task, Date.now()) === null)) return false;
+  } else if (task.class !== 'auto' && task.class !== 'ai_check') return false;
   if (!Number.isFinite(task.timeout_ms) || task.timeout_ms > QUICK_MAX_TIMEOUT_MS) return false;
   if (handler.group === 'hermes' || /^hermes[.]/.test(String(task.intent ?? ''))) return false;
   return true;

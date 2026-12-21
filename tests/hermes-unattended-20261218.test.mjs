@@ -12,7 +12,8 @@ import { ingestInbox } from '../scripts/lib/task-hub/intake.mjs';
 import { validateConfig } from '../scripts/lib/task-hub/policy.mjs';
 import { runOnce } from '../scripts/lib/task-hub/runner.mjs';
 import { CYCLE_LOCK_MAX_MS, HERMES_AUTO_TIMEOUT_MS, cycle, hermesAutoDue, quickCycle } from '../scripts/task-hub-cycle.mjs';
-import { HERMES_SUDO_PROBE, main, parse, productionLayout, sudoProbe } from '../scripts/hermes-work.mjs';
+import { main, opInstalled, parse, productionLayout } from '../scripts/hermes-work.mjs';
+import { HERMES_OP_PATH } from '../scripts/lib/hermes-op-build.mjs';
 import { baseConfig, dropInbox, envelope, keyFor, makeEnv, seal } from './task-hub-helpers.mjs';
 
 const DAY = 86_400_000;
@@ -153,22 +154,26 @@ test('5 分の回：hermes-auto は有効で実行待ちが在る時だけ・qui
   const names = (r) => r.steps.map((s) => s.step);
   assert.ok(!names(cycle({ store, run, node: 'node', hermesDue: () => false })).includes('hermes-auto'), '無効・待ちなし');
   seen.length = 0;
-  const r = cycle({ store, run, node: 'node', hermesDue: () => true });
+  // 2026-12-21：回の中で待たずに background の hermes-auto（scripts/hermes-auto.mjs）を起こす。hermes-work.mjs は回の中では呼ばない
+  const spawned = [];
+  const spawnAuto = (s) => { spawned.push(s); return 'spawned'; };
+  const r = cycle({ store, run, node: 'node', hermesDue: () => true, spawnAuto });
   assert.deepEqual(names(r).slice(0, 5), ['pull', 'intake', 'run', 'collect_hermes', 'hermes-auto'], 'run・collect の後・push の前');
-  assert.ok(names(r).indexOf('push') > names(r).indexOf('hermes-auto'), '結果は後ろの push が返す');
-  const h = seen.find((x) => x.script === 'hermes-work.mjs');
-  assert.deepEqual(h.args, ['run', '--unattended', '--store', store]);
-  assert.equal(h.timeout, HERMES_AUTO_TIMEOUT_MS);
-  // 最悪の合計（preflight 約 280 秒＋実行 150 秒＋run.lock の待ち 160 秒）より長く、他の段（480 秒）と足しても cycle lock の上限の中
-  assert.ok(HERMES_AUTO_TIMEOUT_MS >= (280 + 150 + 160) * 1000, '途中で殺して interrupted にしない');
-  assert.ok(480_000 + HERMES_AUTO_TIMEOUT_MS < CYCLE_LOCK_MAX_MS, 'lock の最長が回の全体を覆う');
-  assert.equal(r.steps.find((s) => s.step === 'hermes-auto').code, 'done');
+  assert.deepEqual(spawned, [store]);
+  assert.ok(!seen.some((x) => x.script === 'hermes-work.mjs'), '回は Hermes を待たない');
+  assert.equal(r.steps.find((s) => s.step === 'hermes-auto').code, 'spawned');
+  // 前の hermes-auto が問題で終わっていたら段の問題として残す（host-health が続けば知らせる）
+  writeFileSync(path.join(store, 'hermes-auto-last.json'), JSON.stringify({ at: new Date().toISOString(), code: 'sudo_not_configured' }));
+  const bad = cycle({ store, run, node: 'node', hermesDue: () => false, spawnAuto });
+  assert.equal(bad.steps.find((s) => s.step === 'hermes-auto-last').code, 'sudo_not_configured');
+  assert.equal(bad.exit, 1);
+  rmSync(path.join(store, 'hermes-auto-last.json'));
   writeFileSync(path.join(store, 'PAUSE'), 'human');
-  assert.ok(!names(cycle({ store, run, node: 'node', hermesDue: () => true })).includes('hermes-auto'), 'PAUSE の間は走らせない');
+  assert.ok(!names(cycle({ store, run, node: 'node', hermesDue: () => true, spawnAuto })).includes('hermes-auto'), 'PAUSE の間は走らせない');
   rmSync(path.join(store, 'PAUSE'));
   seen.length = 0;
-  quickCycle({ store, run, node: 'node' });
-  assert.ok(!seen.some((x) => x.script === 'hermes-work.mjs'), 'quick 回では走らせない');
+  quickCycle({ store, run, node: 'node', hermesDue: () => true, spawnAuto });
+  assert.ok(!seen.some((x) => x.script === 'hermes-work.mjs'), 'quick 回も回の中では走らせない（background の hermes-auto を起こすだけ）');
   rmSync(store, { recursive: true, force: true });
 });
 
@@ -189,25 +194,34 @@ test('hermesAutoDue：config が有効で、渡し終えた実行待ちの herme
   cleanup(env2);
 });
 
-test('無人の経路は sudo -v も -u hermes の無い sudo も呼ばない（入口の確かめ・preflight の hostCheck・asUser）', () => {
+test('無人の経路は sudo -v も -u hermes の無い sudo も呼ばない（入口は hermes-op の ping・preflight の hostCheck に sudo は無い）', () => {
   const sudoCalls = [];
   const check = (cmd, args) => { if (cmd === '/usr/bin/sudo') sudoCalls.push(args); };
-  // 入口の確かめ
-  assert.equal(sudoProbe((cmd, args) => { check(cmd, args); return { status: 0 }; }), true);
-  assert.equal(sudoProbe(() => ({ status: 1 })), false);
+  // 入口の確かめ：file が root 所有・親も root 所有で g/o が書けない・ping が ok。どれかが違えば false
+  const st = (uid, mode, dir = false) => ({ uid, mode, isFile: () => !dir, isDirectory: () => dir });
+  const good = (p) => (p === HERMES_OP_PATH ? st(0, 0o100755) : st(0, 0o40755, true));
+  const pings = [];
+  const run = (args) => { pings.push(args); return { code: 'ok' }; };
+  assert.equal(opInstalled({ run, stat: good }), true);
+  assert.deepEqual(pings, [['ping']]);
+  assert.equal(opInstalled({ run: () => ({ code: 'op_unavailable' }), stat: good }), false, 'ping が通らない');
+  assert.equal(opInstalled({ run, stat: (p) => (p === HERMES_OP_PATH ? st(501, 0o100755) : good(p)) }), false, '持ち主が root でない');
+  assert.equal(opInstalled({ run, stat: (p) => (p === HERMES_OP_PATH ? st(0, 0o100775) : good(p)) }), false, 'group が書ける');
+  assert.equal(opInstalled({ run, stat: (p) => (p === '/usr/local' ? st(501, 0o40755, true) : good(p)) }), false, '親の dir が root 所有でない');
+  assert.equal(opInstalled({ run, stat: (p) => (p.endsWith('e-nexus-hermes') ? st(0, 0o40777, true) : good(p)) }), false, '親の dir に other が書ける');
+  assert.equal(opInstalled({ run, stat: () => { throw new Error('ENOENT'); } }), false, '入っていない');
   // preflight の hostCheck（無人の layout）と asUser
   const L = productionLayout({ unattended: true });
   const sh = (cmd, args) => { check(cmd, args); return { status: 0, stdout: cmd === '/usr/sbin/sysctl' ? '1\n' : '0\n', stderr: '' }; };
   assert.equal(L.hostCheck(sh, (r) => r.status === 0), null);
+  assert.equal(sudoCalls.length, 0, '無人の hostCheck は sudo を呼ばない');
   L.asUser(sh)(['/bin/cat', '/x']);
-  assert.ok(sudoCalls.length >= 3);
   for (const a of sudoCalls) {
     assert.ok(!a.includes('-v') && !a.includes('-k') && !a.includes('-S') && !a.includes('-A'), `-v 等は使わない: ${a.join(' ')}`);
     const i = a.indexOf('-u');
     assert.ok(i >= 0 && a[i + 1] === 'hermes', `-u hermes が必要: ${a.join(' ')}`);
     assert.equal(a[0], '-n', 'password を聞かない');
   }
-  assert.deepEqual([...HERMES_SUDO_PROBE], ['-n', '-u', 'hermes', '-H', '/bin/test', '-d', '/']);
   // 対話の layout の確かめは今までどおり（sudo -n -v）
   const inter = [];
   productionLayout().hostCheck((cmd, args) => { if (cmd === '/usr/bin/sudo') inter.push(args); return { status: 0, stdout: '1\n' }; }, (r) => r.status === 0);

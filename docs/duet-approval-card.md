@@ -7,7 +7,7 @@ Task Hub の承認待ちの task を、Mac の端末に打つ代わりに Claude
 1. Duet が `submit_task` で依頼を出す。承認の要る依頼は Mac で `awaiting_approval` になる。
 2. `get_task_status` の `result.approval = { confirm_code, card, how }` に、Mac が作った**確認カードの文**が入る（何を・どこで・何が変わるか・業務・中身〔params〕・確認コード・期限）。
 3. Human が「これを承認して」と言った時だけ、Duet が `approve_task`（または `reject_task`）を `task_ref`・`confirm_code`・`card`（返った文そのまま）で呼ぶ。
-4. claude.ai がその呼び出しの**確認カード**を Human に見せる（ツールを「承認が必要」にした場合）。Human が押すと呼び出しが VPS へ届く。
+4. claude.ai がその呼び出しの**確認カード**を Human に見せる（ツールを「常に確認」にしてある＝2026-12-21 設定済み）。Human が押すと呼び出しが VPS へ届く。
 5. VPS は承認の封（`kind: 'approval'`・承認専用の署名）を queue に置く。Mac が pull して全部を検査し、通れば承認を記録する（`approval.via = 'duet_card'`・24 時間・digest つき）。
 6. 通らなければ task は承認待ちのまま。`get_task_status` の `result.approval_error` に理由のコードが出る。
 
@@ -25,14 +25,14 @@ Task Hub の承認待ちの task を、Mac の端末に打つ代わりに Claude
 - **確認コードはもう秘密ではない**（以前は outbox に出さなかった）。承認の根拠は、承認専用の署名と、Human が claude.ai で確認カードを押したこと。
 - **VPS が乗っ取られると承認の封を偽造できる**（VPS は channel の鍵を持つ）。以前は承認が Mac の端末だけで、VPS の侵害では承認できなかった。Mac は config・digest・カードの文を見るが、「Human が押した」ことは Mac から確かめられない。VPS の守りが承認の守りに加わった。有効にする時はこれを受け入れる判断。
 - **bot 鍵を持つ人は claude.ai の外から `approve_task` を呼べる**。確認カードは claude.ai の画面の仕組みで、鍵を持つ人（または鍵が漏れた時の相手）には働かない。鍵の保管・rotate は今までどおり。
-- **claude.ai の「ツールごとの承認が必要」が、モデルから守る唯一の線**。`approve_task`／`reject_task` を claude.ai で **「承認が必要（Needs approval）」** にする（Human が設定する）。「常に許可」にすると、モデルが自分で承認できてしまう。
+- **claude.ai のツールごとの「常に確認」が、モデルから守る唯一の線**。`approve_task`／`reject_task` を claude.ai で **「常に確認」** にする（Human が設定する。2026-12-21 設定済み。「承認が必要」は自動モードだと確認なしで通る場合があると claude.ai の画面に書いてあるため、それより強い「常に確認」にした）。「常に許可」にすると、モデルが自分で承認できてしまう。
 - **Claude Code のセッションは claude.ai のツール別の設定を使わない**。Claude Code から同じ connector が見える環境では、permission の deny を入れる：`mcp__claude_ai_E-nexus_MCP__approve_task`・`mcp__claude_ai_E-nexus_MCP__reject_task`（実際のツール名は接続名で変わる。`/mcp` で確かめる）。
 - カードの文を Duet が 1 字でも変えると `card_mismatch` で断られる（安全側）。カードは params の**全文**を見せ、content_digest の全部（64 桁）も載せる（カードが同じなら中身も同じ）。全文が 4500 字（UTF-8 12 KB）に入らない依頼は切らずに `not_card_approvable_too_long`＝Mac の端末の `show` で承認する。
 - VPS の queue／板が止まる・Mac が pull しない間は届かない（今までと同じ）。
 
 ## 4. Human が行うこと（AI はしない・この順で）
 1. **VPS の更新**（`deploy/vps-task-intake`・Human-only）。それまでは `approve_task` は存在しない。
-2. **claude.ai の connector で `approve_task`・`reject_task` を「承認が必要（Needs approval）」にする。**
+2. **claude.ai の connector で `approve_task`・`reject_task` を「常に確認」にする。**（2026-12-21 済み。外さない）
 3. **Claude Code の deny**：`~/.claude/settings.json` に 2026-12-18 に入れ済み（この Mac）。Mac 全体に効かせる managed-settings の案は `deploy/macos/claude-managed-settings.PROPOSAL.json`。
 4. **ここまで済んでから**、Mac の config に `card_approval` を足して有効にする（既定は無効・source は承認を受けてよい依頼元だけ）。
 5. 見た目・動きの確認（実際にカードが出るか）は Human。

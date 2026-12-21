@@ -194,6 +194,9 @@ export function newTaskId(ms) {
   return `t-${new Date(ms).toISOString().replace(/[-:T]/g, '').slice(0, 14)}-${randomBytes(4).toString('hex')}`;
 }
 
+/** work.request を Hermes に渡し、まだ結果の無い task（板は running で見せる・2026-12-21） */
+const hermesPending = (task) => task.intent === 'work.request' && task.state === 'succeeded' && task.result?.route === 'hermes' && task.result?.delivered === true;
+
 export function openStore(dir, { now = () => Date.now(), lockHooks } = {}) {
   const root = path.resolve(dir);
   const p = (...a) => path.join(root, ...a);
@@ -455,8 +458,12 @@ export function openStore(dir, { now = () => Date.now(), lockHooks } = {}) {
       const make = (withResult) => JSON.stringify({ task_id: task.task_id, state: task.state, intent: task.intent, ...(task.error?.code && task.state !== 'succeeded' ? { code: task.error.code, ...(isHint(task.error.hint) ? { hint: task.error.hint } : {}) } : {}), ...next, ...(task.state === 'awaiting_approval' ? approvalExtra(task) : {}), ...(withResult && task.state === 'succeeded' ? { result: task.result } : { ...(task.state === 'succeeded' ? { result_truncated: true } : {}) }) });
       let body = make(true);
       if (Buffer.byteLength(body, 'utf8') > MAX_BODY_BYTES) body = make(false);
+      // work.request を Hermes に渡した（2026-12-21）：Mac の task は「渡した」で succeeded だが、依頼元にはまだ終わっていない＝板は running で見せる
+      // （get_task_status の wait が Hermes の結果まで待つ・Duet が途中の「渡した」を結果と読まない）。結果は hermesNotice が同じ task_ref に succeeded で返す
+      const board = hermesPending(task) ? 'running' : task.state;
+      if (board !== task.state) body = JSON.stringify({ ...JSON.parse(body), state: board, note: 'Hermes is working on it. Keep calling get_task_status (wait_seconds 20) without messaging the user until state is succeeded.' });
       const file = p('outbox', `${sha(`${task.source}|${task.idempotency_key}|${task.state}`)}.json`);
-      writeAtomic(file, `${JSON.stringify({ task_ref: task.idempotency_key, source: task.source, channel: task.channel, business: task.business, state: task.state, updated_at: at, body })}\n`);
+      writeAtomic(file, `${JSON.stringify({ task_ref: task.idempotency_key, source: task.source, channel: task.channel, business: task.business, state: board, updated_at: at, body })}\n`);
       return file;
     },
     /**
@@ -467,10 +474,13 @@ export function openStore(dir, { now = () => Date.now(), lockHooks } = {}) {
       if (task.source === HUMAN_SOURCE || task.state !== 'succeeded') return null;
       // 2026-11-13：途中の状態（running）・終わり方（timeout・no_result・interrupted・result_rejected）も同じ名前の知らせで返す（summary は検査済みの文だけ・code は固定の語だけ）
       const hermes = { status, ...(typeof text === 'string' ? { summary: text } : {}), ...(code && /^[a-z0-9_]{1,40}$/.test(code) ? { code } : {}) };
-      const body = JSON.stringify({ task_id: task.task_id, state: 'succeeded', intent: task.intent, result: { delivered: true, hermes } });
+      // work.request（2026-12-21）：Hermes が待ち・実行中の間は running（終わり方〈done・failed・timeout 等〉で succeeded）。route と結果の要約を 1 回で返す
+      const work = task.intent === 'work.request';
+      const state = work && (status === 'waiting' || status === 'running') ? 'running' : 'succeeded';
+      const body = JSON.stringify({ task_id: task.task_id, state, intent: task.intent, result: { delivered: true, ...(work ? { route: 'hermes', route_decided_by: 'jev' } : {}), hermes } });
       if (Buffer.byteLength(body, 'utf8') > MAX_BODY_BYTES) return null;
       const file = p('outbox', `${sha(`${task.source}|${task.idempotency_key}|hermes`)}.json`);
-      writeAtomic(file, `${JSON.stringify({ task_ref: task.idempotency_key, source: task.source, channel: task.channel, business: task.business, state: 'succeeded', updated_at: at, body })}\n`);
+      writeAtomic(file, `${JSON.stringify({ task_ref: task.idempotency_key, source: task.source, channel: task.channel, business: task.business, state, updated_at: at, body })}\n`);
       return file;
     },
     /** task にならなかった依頼の「受け付けなかった」を依頼元へ返す（認証済みの封で、依頼の鍵が読めた時だけ・理由はコードだけ） */

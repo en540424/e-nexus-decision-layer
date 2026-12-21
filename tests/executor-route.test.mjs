@@ -56,7 +56,8 @@ test('executor-route rules：全 input（4×3×3×2^9）に rules が答える�
   const outcomeSchema = DT.schema.properties.outcome;
   const executors = new Set(loadRegistry('agents').filter((e) => e.type === 'executor').map((e) => e.id));
   const planned = new Set(loadRegistry('agents').filter((e) => e.type === 'executor' && e.status === 'planned').map((e) => e.id));
-  assert.ok(planned.has('hermes'), 'Hermes は planned（作業の経路は未接続）');
+  // 2026-12-21：Hermes は active（Human 決定「Gateway の planned から本番の振り分けに上げる」）。推奨するのは work.request の request_kind＝analyze だけ（下の allInputs には request_kind が無い＝推奨しない）
+  assert.ok(!planned.has('hermes'), 'Hermes は active（2026-12-21）');
   let n = 0;
   for (const input of allInputs()) {
     n += 1;
@@ -69,6 +70,7 @@ test('executor-route rules：全 input（4×3×3×2^9）に rules が答える�
     assert.equal(o.availability, 'not_checked');
     assert.ok(o.recommended_executor === 'human' || executors.has(o.recommended_executor), `registry に無い executor: ${o.recommended_executor}`);
     assert.ok(!planned.has(o.recommended_executor), `planned（未導入）を推奨した: ${rule.id}`);
+    assert.ok(!['hermes', 'task-hub'].includes(o.recommended_executor), `work.request の外で Hermes・Task Hub を推奨した: ${rule.id}`);
     assert.notEqual(o.recommended_executor, 'cursor', 'Human が操作する IDE を自動の推奨先にしない');
     if (HUMAN_ONLY.some((k) => input[k])) {
       assert.equal(o.recommended_executor, 'human', `Human-only 境界: ${rule.id}`);
