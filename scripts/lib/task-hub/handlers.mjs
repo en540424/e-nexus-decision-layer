@@ -27,6 +27,8 @@ import { CLAUDE_SESSION_HANDLER } from './claude-session-handler.mjs';
 import { hostMetrics } from '../host-metrics.mjs';
 import { hermesWorkOf, isHermesJobTask } from './work-route.mjs';
 import { makeWorkRequestHandler } from './work-handler.mjs';
+import { inboxView } from '../inbox/dropbox-inbox.mjs';
+import { writeT7Memo } from '../t7/memo.mjs';
 
 export { fail, HandlerError };
 
@@ -98,12 +100,15 @@ const statusQuery = ({ task, store, config, now }) => {
   // Mac mini 本体の計測（2026-12-07・config.host_metrics.enabled の時だけ・4 分以内の計測は使い回す・数値と水準だけ）
   const host = config.host_metrics?.enabled === true ? hostMetrics({ dir: path.dirname(store.path('cycle-last.json')), now }) : undefined;
   if (host) host.age_min = Math.max(0, Math.round((now - Date.parse(host.collected_at)) / 60_000));
+  // Dropbox の Mac mini受付（2026-12-21・config.inbox がある時だけ）：その業務は受付できなかった物の名前まで、他の業務は数だけ
+  const inbox = inboxView(config, task.business, now);
   return {
     result: {
       ...base, ...(r.ok ? { monitor: r.brief.monitor, counts: r.brief.counts, sections } : {}),
       task_hub: hubCounts(store, task.business, now), hermes: hermesCounts(store, task.business, now),
       ...(suspended.length ? { suspended } : {}),
       ...(host ? { host } : {}),
+      ...(inbox ? { inbox } : {}),
       cycle: cycle && typeof cycle.code === 'string' ? { code: cycle.code.slice(0, 40), at: typeof cycle.at === 'string' ? cycle.at.slice(0, 40) : null } : null,
     },
   };
@@ -224,11 +229,16 @@ function recordDictation({ task, store, now }) {
   return { result: { recorded: true, ...shown } };
 }
 
-const noteRecord = ({ task, store, now }) => {
+const noteRecord = ({ task, store, now, config }) => {
   if (task.params.kind === 'dictation') return recordDictation({ task, store, now });
   if (task.params.site !== undefined || task.params.recorded_on !== undefined || task.params.channel !== undefined) throw fail('params_dictation_only', { expected: true }); // 口述の項目はメモでは使わない（どちらのつもりか決められない）
   const have = store.readRecords(task.business, 'notes');
   if (!have.has(task.task_id)) store.appendRecords(task.business, 'notes', [{ id: task.task_id, at: iso(now), text: task.params.text, ...(task.params.case_ref ? { case_ref: task.params.case_ref } : {}) }]); // task_id が id：再実行しても 1 件
+  // T7 の <ブランド>/06_メモ/ にも写す（2026-12-21・config.t7_memo.enabled の時だけ）。書けなくてもメモの記録は成功のまま（理由のコードを返す）
+  if (config?.t7_memo?.enabled === true) {
+    const t7 = writeT7Memo({ business: task.business, taskId: task.task_id, text: task.raw_text && task.raw_text.normalize('NFKC') === task.params.text ? task.raw_text : task.params.text, caseRef: task.params.case_ref ?? null, now: typeof now === 'number' ? now : Date.now() });
+    return { result: { recorded: true, t7 } };
+  }
   return { result: { recorded: true } };
 };
 

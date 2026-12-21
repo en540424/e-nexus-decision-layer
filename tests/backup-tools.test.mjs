@@ -1008,3 +1008,37 @@ test('再検証の指摘：後の世代の手元の問題で止まっても、�
     clean(home, src);
   }
 });
+
+// ─── 2026-12-21：GitHub が HTTP/2 の接続を GOAWAY で閉じた後の PUT が即失敗していた（12-16〜20 の 5 回の失敗の原因） ───
+test('送る前に接続が閉じられた（GOAWAY）時だけ 1 回やり直して送れる。時間切れ・2 回続く切断はやり直さない', async () => {
+  const { connectionClosedBeforeSend } = await import('../scripts/backup-run.mjs');
+  const goaway = Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('HTTP/2: "GOAWAY" frame received with code 0'), { code: 'UND_ERR_INFO' }) });
+  assert.equal(connectionClosedBeforeSend(goaway), true);
+  assert.equal(connectionClosedBeforeSend(Object.assign(new Error('aborted'), { name: 'AbortError' })), false);
+  assert.equal(connectionClosedBeforeSend(new TypeError('fetch failed')), false);
+  const once = (failTimes) => {
+    const { home, src, base } = setup();
+    const calls = [];
+    const files = new Map();
+    const inner = fakeRepo({ calls, files });
+    let left = failTimes;
+    const fetchImpl = async (url, opts) => {
+      if (opts.method === 'PUT' && left > 0) { left -= 1; throw goaway; }
+      return inner(url, opts);
+    };
+    return { home, src, base, files, fetchImpl };
+  };
+  const a = once(1);
+  try {
+    const r = await runBackup({ ...a.base, fetchImpl: a.fetchImpl });
+    assert.equal(r.code, 0);
+    assert.equal(a.files.size, 1);
+    assert.equal(receiptOf(a.home).consecutive_failures ?? 0, 0);
+  } finally { clean(a.home, a.src); }
+  const b = once(2);
+  try {
+    const r = await runBackup({ ...b.base, fetchImpl: b.fetchImpl });
+    assert.notEqual(r.code, 0);
+    assert.equal(b.files.size, 0);
+  } finally { clean(b.home, b.src); }
+});

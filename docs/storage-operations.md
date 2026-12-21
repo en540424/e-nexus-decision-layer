@@ -56,7 +56,7 @@
 | work-in-progress | PC ローカル（終わったら上の区分へ） | — |
 
 固定ルールに無い・混ざった物は `classify` が決めない（exit 1）。Decision Layer に保存先の decision_type は**作っていない**：区分が決まれば保存先は表で決まり、決まらないのは「何の物か」が曖昧な時で、それは Human が見る（executor-route の Rules First と同じ考え）。Jev を足すのは、実測で曖昧な物が多いと分かってからにする（`docs/platform-integration-2026-12.md` の残り）。
-T7 はどの区分の保存先にもしない（接続・用途の変更が Human 承認の前）。同期（Drive・Dropbox）はバックアップではない（正本 §3）。
+T7 は 2026-12-21 の Human 決定で Mac mini の作業場所になった（ブランド→物の種類の並び・受付・夜中の控え：`docs/t7-inbox.md`）。上の表の正式の保存先は変えていない（T7 は作業場所で、控えは外付けハードディスク）。同期（Drive・Dropbox）はバックアップではない（正本 §3）。
 
 ## 4. 端末ごとの基準（`policies/storage/storage-policy.json` thresholds）
 

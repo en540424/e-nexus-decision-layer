@@ -8,6 +8,8 @@ Human 決定（2026-12-21）：
 - Duet の返事は、**結果が出るまで待ってから 1 回でまとめて**返す。途中経過は、えんさんが聞いた時だけ。
 - Hermes の返事を速くする（目安：簡単な依頼は 1〜2 分以内）。
 
+2026-12-21 午後の直し（Duet 画面の試験から）：探す時は必ず `work.request` の find（Duet が `file.search` だけを呼び、AI 作業領域しか探さず「Dropbox は決まりどおり見ていない」と答えた）・会社の書類は Mac mini 経由で Dropbox 全体・Duet 自身の Dropbox／Drive の接続は使わない（使い方の文 9）／メモは T7 にも（10）／T7 の地図（11）／Claude Code の権限は auto。T7・受付・控えの全体は `docs/t7-inbox.md`。
+
 詳しい作り：`docs/duet-approval-card.md`（承認カード）・`docs/hermes-work.md` §13〜§14（Hermes の無人の実行・上限・root 所有の専用スクリプト）・`docs/claude-code-remote.md`（Claude Code の待ち受け）。
 
 ## 1. Duet が毎回読む決まり（どこに書いてあるか）
@@ -22,7 +24,7 @@ E-nexus MCP（VPS の Task Intake）の**サーバーの説明文（initialize �
    | 「Task Hub の今の状況をまとめて」 | `work.request` kind `status` | Mac（Task Hub がその場で読む）→ Duet がまとめる | 要らない |
    | 「E-STEP の見積書式を探して」 | `work.request` kind `find`・query `見積` | Mac（その業務で許された検索を同時に） | 要らない |
    | 「ここ 1 週間の失敗の原因を調べてまとめて」 | `work.request` kind `analyze` | 上限の中：**Hermes**（Haiku）／上限を超えそう：カード／Hermes が使えない：Mac がデータを返し Duet がまとめる | 上限の中は要らない |
-   | 「Mac mini の Claude Code で新しいセッションを始めて〇〇して」 | `work.request` kind `code` | Mac mini の Claude Code（Remote Control・道具ごとに画面で許可） | 始めるのは要らない（道具ごとの許可は今までどおり・1 日 10 回まで） |
+   | 「Mac mini の Claude Code で新しいセッションを始めて〇〇して」 | `work.request` kind `code` | Mac mini の Claude Code（Remote Control・権限は自動〈auto〉・2026-12-21） | 始めるのは要らない（1 日 10 回まで。approve_task・reject_task は deny と「常に確認」で止まる） |
    | 「さっきの Vault のメモを読んで」 | `vault.read` など読むだけの intent | Mac | 要らない |
    | 外へ送る・消す・本番を変える | （そういう handler は無い・禁止） | — | できない |
 3. 結果は `get_task_status`（wait 20 秒）を**黙って繰り返し**、state が `succeeded` になってから日本語で 1 回だけ返す（最大 10 回 ≒ 3〜4 分。それでも終わらなければ 1 行だけ「Mac で続けている」と言い、聞かれたら見せる）。Hermes に渡した依頼は、Hermes の答えが戻るまで `running` に見える（途中の「渡した」を結果と読まない）。
@@ -74,6 +76,9 @@ Duet は「言葉」と「種類（status・find・analyze・code）」だけを
 ## 6. Duet で試すこと
 
 - 「Task Hub の今の状況をまとめて」→ 1 回でまとめが返る（途中の「まだです」が出ない）。
-- 「E-STEP の見積書式を探して」→ 見つかったファイルの一覧。
+- 「E-STEP の見積書式を探して」→ Dropbox の見積書のフォルダ（2026-12-21 に MCP 経由で 30 件）を先に。「Dropbox は見ていない」と言わない。
+- 「Mac mini にメモしておいて：〇〇」→ 記録した、と 1 回。T7 の `<ブランド>/06_メモ/` にも入る（node の T7 の許可の後）。
+- 「T7 の地図を見せて」→ `00_はじめに読む/地図.md` の中身（node の T7 の許可の後）。
+- 「Mac mini受付の状況は？」→ 受付に残っている物・受付できなかった物。
 - 「ここ数日の Task Hub の失敗を調べて原因をまとめて」→ Hermes の答え（`route: hermes`）。カードは出ない。
 - 「Mac mini の Claude Code で新しいセッションを始めて、decision-layer の試験の数を数えて」→ claude.ai/code の Remote Control に新しいセッションが出る。道具の許可はそこで。

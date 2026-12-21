@@ -14,6 +14,7 @@
 import { approvalProblem } from './approval.mjs';
 import { fail } from './handler-error.mjs';
 import { hermesReady } from './work-route.mjs';
+import { inboxView } from '../inbox/dropbox-inbox.mjs';
 
 export const FIND_INTENTS = Object.freeze(['file.search', 'dropbox.search', 'gdrive.search', 'vault.search']);
 const FIND_TIMEOUT_MS = 40_000;
@@ -75,7 +76,10 @@ async function statusData(handlers, ctx, { store, now }) {
   if (allowedIntent(config, task, 'status.query')) parts.push(runSub(handlers, ctx, 'status.query', { detail: true }, { store, now }));
   if (allowedIntent(config, task, 'task.status')) parts.push(runSub(handlers, ctx, 'task.status', { view: 'recent', limit: 10 }, { store, now }));
   const got = await Promise.all(parts);
-  return Object.fromEntries(got.map((g) => [g.intent, g.result ?? { code: g.code }]));
+  const out = Object.fromEntries(got.map((g) => [g.intent, g.result ?? { code: g.code }]));
+  // Dropbox の Mac mini受付の状況（2026-12-21）：status.query が許されていない業務（e-step）にも、その業務の受付の分は出す
+  if (!out['status.query']?.inbox) { const v = inboxView(config, task.business, now); if (v) out.inbox = v; }
+  return out;
 }
 
 /**

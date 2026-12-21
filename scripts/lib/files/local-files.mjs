@@ -11,6 +11,8 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { FLOOR_DENY, TOPIC_DENY, cleanDoc, cleanLine } from '../vault/reader.mjs';
 import { READ_MAX_BYTES, extractContent, kindOf } from '../dropbox/extract.mjs';
+import { secretNamed, sensitiveNamed } from '../dropbox/scope.mjs';
+import { t7Accessible } from '../t7/t7.mjs';
 
 export class FilesError extends Error {
   constructor(code, { expected = true } = {}) { super(code); this.code = code; this.expected = expected; }
@@ -45,6 +47,8 @@ const norm = (s) => String(s).normalize('NFKC').toLowerCase();
 /** 対象外の話題・下限の除外の語での検索は断る（伏せた中身を当てる道にしない・vault の vault_query_denied と同じ） */
 const queryDenied = (q) => TOPIC_DENY.test(norm(q)) || FLOOR_DENY.some((re) => re.test(norm(q)));
 const relDenied = (rel) => rel.split('/').some((seg) => seg.startsWith('.')) || FLOOR_DENY.some((re) => re.test(rel)) || NAME_DENY.test(path.basename(rel));
+/** owner_sources のある area（T7）の名前の決まり（Dropbox の read_all と同じ語）：秘密は誰にも・機微は owner 以外に見せない */
+export const areaHidden = (area, rel, source) => Boolean(area?.owners) && (secretNamed(rel) || (sensitiveNamed(rel) && !area.owners.includes(source)));
 
 /** config.files を検査して正規化する。{ areas: Map<id,{root,businesses,perBusiness,writable}>, draftsArea } */
 export function validateFilesConfig(files, businesses = {}, { home = homedir() } = {}) {
@@ -67,11 +71,14 @@ export function validateFilesConfig(files, businesses = {}, { home = homedir() }
     if (!relHome.startsWith('..') && ROOT_DENY.some((d) => relHome === d.toLowerCase() || relHome.startsWith(`${d.toLowerCase()}/`))) throw bad();
     if (/^\/(system|usr|bin|sbin|etc|library|dev|cores|opt|applications|private\/(etc|var\/(db|root|log))|var\/(db|root|log))(\/|$)/.test(lc)) throw bad(); // OS・設定の場所（一時 folder の /private/var/folders は許す）
     if (!Array.isArray(a.businesses) || !a.businesses.length || a.businesses.some((b) => !BIZ_RE.test(b) || (bizList.length && !bizList.includes(b)))) throw bad();
-    for (const k of Object.keys(a)) if (!['root', 'businesses', 'per_business', 'writable', 'note'].includes(k)) throw bad();
+    for (const k of Object.keys(a)) if (!['root', 'businesses', 'per_business', 'writable', 'note', 'owner_sources'].includes(k)) throw bad();
+    // owner_sources（2026-12-21・T7）：Dropbox の read_all と同じ名前の決まり＝秘密・鍵の名前は誰にも出さない、機微（個人・人事・お金）の名前は owner の依頼元だけ
+    if (a.owner_sources !== undefined && (!Array.isArray(a.owner_sources) || a.owner_sources.some((x) => typeof x !== 'string' || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(x)))) throw bad();
+    if (a.owner_sources !== undefined && a.writable) throw bad(); // 書ける area には付けない（読む area の決まり）
     if (a.writable !== undefined && typeof a.writable !== 'boolean') throw bad();
     if (a.per_business !== undefined && typeof a.per_business !== 'boolean') throw bad();
     if (a.writable && a.per_business !== true) throw bad(); // 書ける area は business ごとに分ける（他の business の下書きを見せない）
-    areas.set(id, { id, root: resolved, businesses: [...a.businesses], perBusiness: a.per_business === true, writable: a.writable === true });
+    areas.set(id, { id, root: resolved, businesses: [...a.businesses], perBusiness: a.per_business === true, writable: a.writable === true, ...(a.owner_sources ? { owners: [...a.owner_sources] } : {}) });
   }
   for (const k of Object.keys(files)) if (!['areas', 'drafts_area'].includes(k)) throw bad();
   // 書ける area は他の area と重ならない（原本の folder の中・上に書ける area を置けない・監査 M-2）
@@ -102,6 +109,9 @@ export function areasFor(cfg, business, areaId = null) {
 }
 
 function realBase(base) {
+  // 外付けの volume（T7）：launchd の node に許可が無いと中を開いた所で固まる＝先に別の process で数秒だけ試す（2026-12-21）
+  const vol = /^\/Volumes\/[^/]+/.exec(base)?.[0];
+  if (vol && !t7Accessible(vol)) return null;
   try { return realpathSync.native(base); } catch { return null; }
 }
 
@@ -121,7 +131,7 @@ function walk(base, { now, onFile }) {
     try { ents = readdirSync(path.join(base, rel), { withFileTypes: true }); } catch { continue; }
     for (const e of ents) {
       const r = rel ? `${rel}/${e.name}` : e.name;
-      if (relDenied(r)) continue;
+      if (relDenied(r.normalize('NFC'))) continue; // exFAT（T7）は NFD で返す：濁点つきの除外の語を取りこぼさない
       if (e.isSymbolicLink()) continue; // 辿らない
       if (e.isDirectory()) { if (depth + 1 < SEARCH_DEPTH_MAX) stack.push([r, depth + 1]); continue; }
       if (!e.isFile()) continue;
@@ -134,7 +144,7 @@ function walk(base, { now, onFile }) {
 }
 
 /** file.search */
-export function searchFiles({ cfg, business, query, area = null, ext = null, modifiedAfter = null, limit = 10, now = Date.now() }) {
+export function searchFiles({ cfg, business, query, area = null, ext = null, modifiedAfter = null, limit = 10, now = Date.now(), source = null }) {
   const words = norm(query ?? '').split(/\s+/).filter(Boolean);
   if (!words.length || words.length > 3) throw new FilesError('file_query_invalid');
   if (words.some(queryDenied)) throw new FilesError('file_query_denied');
@@ -144,13 +154,17 @@ export function searchFiles({ cfg, business, query, area = null, ext = null, mod
   const hits = [];
   let truncated = false;
   const used = [];
-  for (const [id, base] of areasFor(cfg, business, area)) {
+  const unavailable = [];
+  for (const [id, base, areaCfg] of areasFor(cfg, business, area)) {
+    if (areaCfg.owners && words.some((x) => areaHidden(areaCfg, x, source))) continue; // 隠す名前を当てる検索はその area では受けない（在ることを教えない）
     const rb = realBase(base);
-    if (!rb) continue; // まだ無い（per_business の下書きの folder 等）
+    if (!rb) { if (/^\/Volumes\//.test(base)) unavailable.push(id); continue; } // まだ無い（per_business の下書きの folder 等）・外付け（T7）が無い／読めない
     used.push(id);
     const w = walk(rb, {
       now,
-      onFile: (rel) => {
+      onFile: (rel0) => {
+        const rel = rel0.normalize('NFC'); // exFAT（T7）は NFD で返す＝結果と比べは NFC
+        if (areaHidden(areaCfg, rel, source)) return;
         const name = path.basename(rel);
         const e = norm(path.extname(name).slice(1));
         if (exts && !exts.includes(e)) return;
@@ -183,7 +197,8 @@ export function searchFiles({ cfg, business, query, area = null, ext = null, mod
   hits.sort((a, b) => (a.match === b.match ? b.modified_at.localeCompare(a.modified_at) : a.match === 'name' ? -1 : 1));
   const max = Math.min(Math.max(Number(limit) || 10, 1), 20);
   return {
-    query, areas: used, total: hits.length, items: hits.slice(0, max), truncated: truncated || hits.length > max,
+    query, areas: used, ...(unavailable.length ? { unavailable_areas: unavailable, unavailable_note: 'These T7 (external drive) folders could not be searched now: the drive is not connected or the Mac background job is not yet allowed to read it. Tell the human that T7 was not searched.' } : {}),
+    total: hits.length, items: hits.slice(0, max), truncated: truncated || hits.length > max,
     next: hits.length ? 'To read one, submit file.read with {"area":"<area>","path":"<path>"} (optionally "sheet", "query", "from_line").' : 'Nothing matched in the allowed folders.',
   };
 }
@@ -193,20 +208,21 @@ export function resolveInArea(cfg, business, areaId, rel) {
   if (typeof rel !== 'string' || !rel || rel.length > 1024 || rel.includes('\0') || rel.startsWith('/') || rel.includes('\\')) throw new FilesError('file_path_invalid');
   const clean = path.posix.normalize(rel);
   if (clean !== rel.replace(/\/+$/, '') || clean.split('/').includes('..') || clean === '.') throw new FilesError('file_path_invalid');
-  if (relDenied(clean)) throw new FilesError('file_not_allowed');
+  if (relDenied(clean.normalize('NFC'))) throw new FilesError('file_not_allowed');
   const [[, base]] = areasFor(cfg, business, areaId);
   const rb = realBase(base);
   if (!rb) throw new FilesError('file_not_found');
   const full = path.join(rb, clean);
   let real;
   try { real = realpathSync.native(full); } catch { throw new FilesError('file_not_found'); }
-  if (real !== full) throw new FilesError('file_not_allowed'); // 途中に symlink がある（大文字小文字の違いも同じ扱い）
+  if (real.normalize('NFC') !== full.normalize('NFC')) throw new FilesError('file_not_allowed'); // 途中に symlink がある（大文字小文字の違いも同じ扱い。exFAT の NFD は同じ名前）
   return { full, rel: clean };
 }
 
 /** file.read */
-export async function readLocalFile({ cfg, business, area, rel, sheet = null, query = null, fromLine = 1, pdf = { timeoutMs: 40_000 } }) {
+export async function readLocalFile({ cfg, business, area, rel, sheet = null, query = null, fromLine = 1, pdf = { timeoutMs: 40_000 }, source = null }) {
   const { full, rel: clean } = resolveInArea(cfg, business, area, rel);
+  if (areaHidden(areasFor(cfg, business, area)[0][2], clean.normalize('NFC'), source)) throw new FilesError('file_not_allowed');
   const st = lstatSync(full);
   if (!st.isFile()) throw new FilesError('file_not_found');
   if (st.size > READ_MAX_BYTES) throw new FilesError('file_too_large');

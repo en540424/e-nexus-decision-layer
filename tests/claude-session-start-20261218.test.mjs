@@ -49,11 +49,11 @@ test('argv：--bg --remote-control <name> --permission-mode default -- <prompt>�
   await h.run({ task: { ...TASK, params: { prompt, name: 'my session' } } });
   const c = sp.calls[0];
   assert.equal(c.cmd, path.join(home, '.local/bin/claude'));
-  assert.deepEqual(c.args, ['--bg', '--remote-control', 'duet-my session', '--permission-mode', 'default', '--', prompt]);
+  assert.deepEqual(c.args, ['--bg', '--remote-control', 'duet-my session', '--permission-mode', 'auto', '--', prompt]);
   assert.equal(c.args.indexOf(prompt), c.args.length - 1, 'prompt は最後の 1 要素');
   assert.equal(c.args.filter((a) => /dangerously|bypass/i.test(a)).length, 1, '危ない語は prompt の中だけ（option としては出ない）');
   assert.ok(c.args.indexOf('--') < c.args.indexOf(prompt), '-- の後ろ');
-  assert.deepEqual(buildArgs({ name: 'n', prompt: 'p' }), ['--bg', '--remote-control', 'n', '--permission-mode', 'default', '--', 'p']);
+  assert.deepEqual(buildArgs({ name: 'n', prompt: 'p' }), ['--bg', '--remote-control', 'n', '--permission-mode', 'auto', '--', 'p']);
   rmSync(home, { recursive: true, force: true });
 });
 
@@ -63,7 +63,7 @@ test('folder の対応・既定の name・結果の形（id は形が合う時�
   const h = createClaudeSessionHandler({ spawner: sp, home });
   const a = await h.run({ task: { ...TASK, params: { prompt: 'p' } } });
   assert.equal(sp.calls[0].cwd, path.join(home, 'e-nexus-runtime'));
-  assert.deepEqual(a.result, { started: true, session: { id: '0a1b2c3d-1111-2222-3333-444455556666', name: 'duet-ab12cd34', folder: 'e-nexus-runtime', permission_mode: 'default' }, open: OPEN_HINT, follow: 'Mac で claude attach 0a1b2c3d-1111-2222-3333-444455556666 / claude logs 0a1b2c3d-1111-2222-3333-444455556666、または claude.ai/code（Remote Control）' });
+  assert.deepEqual(a.result, { started: true, session: { id: '0a1b2c3d-1111-2222-3333-444455556666', name: 'duet-ab12cd34', folder: 'e-nexus-runtime', permission_mode: 'auto' }, open: OPEN_HINT, follow: 'Mac で claude attach 0a1b2c3d-1111-2222-3333-444455556666 / claude logs 0a1b2c3d-1111-2222-3333-444455556666、または claude.ai/code（Remote Control）' });
   const b = await h.run({ task: { ...TASK, params: { prompt: 'p', folder: 'e-nexus-decision-layer' } } });
   assert.equal(sp.calls[1].cwd, path.join(home, 'e-nexus-runtime/e-nexus-decision-layer'));
   assert.equal(b.result.session.folder, 'e-nexus-decision-layer');

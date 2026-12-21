@@ -1,0 +1,43 @@
+{
+  "schema": "enexus-t7-layout-v1",
+  "updated": "2026-12-21",
+  "$comment": "Samsung T7 を Mac mini の作業場所にする並び（2026-12-21 Human 決定：最初にブランド〈E-STEP／E-NEXUS／両方で使う AI 基盤〉、その下を物の種類。名前はえんさんが見て分かる日本語・並びが大事な所は頭に番号・日付は YYYY-MM）。scripts/t7-layout.mjs が mkdir だけで作り（上書き・移動・削除なし）、地図（00_はじめに読む/地図.md と docs/t7-map.md）をこの file から書く。名前は NFC で持つ（T7 は exFAT：macOS は NFD で返すので、比べる時は NFC にそろえる）。既にある物（AI-Media-Backup・旧 PC の退避データ〈Magician Launcher.app の中〉）は動かさない＝ここに無い直下の物は触らない。プログラムだけが使う場所は program_dir（隠し・英語）。",
+  "volume": "/Volumes/T7",
+  "program_dir": ".enexus-t7",
+  "guide_dir": "00_はじめに読む",
+  "test_dir": "09_試験",
+  "brands": {
+    "e-step": { "dir": "01_E-STEP", "label": "E-STEP" },
+    "e-nexus": { "dir": "02_E-NEXUS", "label": "E-NEXUS" },
+    "ai-base": { "dir": "03_AI基盤", "label": "両方で使う AI 基盤" }
+  },
+  "roles": {
+    "inbox": "05_受付から来た物",
+    "memo": "06_メモ",
+    "dev": "01_開発",
+    "laptop_backup": "02_ノートPCの控え"
+  },
+  "dirs": [
+    { "path": "00_はじめに読む", "what": "この T7 の地図と使い方（地図・受付のつかい方・控えのつかい方）。えんさんと Duet が最初に見る所" },
+    { "path": "01_E-STEP", "what": "E-STEP の物だけ" },
+    { "path": "01_E-STEP/01_開発", "what": "E-STEP のアプリの開発で出た、コード以外の物（スクショ・操作動画・書き出し）。下にアプリの名前のフォルダ、その下に YYYY-MM" },
+    { "path": "01_E-STEP/02_動画素材", "what": "E-STEP の動画の素材（重い物はここ）" },
+    { "path": "01_E-STEP/03_画像素材", "what": "E-STEP の画像の素材" },
+    { "path": "01_E-STEP/04_書類", "what": "E-STEP の書類の写し（正本は今までどおり Dropbox の業務フォルダ）" },
+    { "path": "01_E-STEP/05_受付から来た物", "what": "Dropbox の「Mac mini受付/E-STEP」から自動で来た物。下に YYYY-MM（来た月）" },
+    { "path": "01_E-STEP/06_メモ", "what": "Duet で「Mac mini にメモしておいて」と置いたメモ。下に YYYY-MM" },
+    { "path": "02_E-NEXUS", "what": "E-NEXUS の物だけ" },
+    { "path": "02_E-NEXUS/01_開発", "what": "E-NEXUS のアプリの開発で出た、コード以外の物（スクショ・操作動画・書き出し）。下にアプリの名前のフォルダ、その下に YYYY-MM" },
+    { "path": "02_E-NEXUS/02_動画素材", "what": "E-NEXUS の動画の素材（重い物はここ）" },
+    { "path": "02_E-NEXUS/03_画像素材", "what": "E-NEXUS の画像の素材" },
+    { "path": "02_E-NEXUS/04_書類", "what": "E-NEXUS の書類の写し" },
+    { "path": "02_E-NEXUS/05_受付から来た物", "what": "Dropbox の「Mac mini受付/E-NEXUS」から自動で来た物。下に YYYY-MM（来た月）" },
+    { "path": "02_E-NEXUS/06_メモ", "what": "Duet で「Mac mini にメモしておいて」と置いたメモ。下に YYYY-MM" },
+    { "path": "03_AI基盤", "what": "E-STEP と E-NEXUS の両方で使う AI の仕組み（Decision Layer・Task Hub・Hermes など）" },
+    { "path": "03_AI基盤/01_開発", "what": "両方で使う仕組みの開発で出た、コード以外の物。下にアプリの名前のフォルダ、その下に YYYY-MM" },
+    { "path": "03_AI基盤/02_ノートPCの控え", "what": "ノートPCの AI 関係の控え（夜中に開発用の道で届く）。下に PC の名前" },
+    { "path": "09_試験", "what": "試験の物（名前の頭に【試験】）。消してよいかは、えんさんが決める" }
+  ],
+  "untouched_top_level": ["AI-Media-Backup", "Magician Launcher.app", "Magician Launcher.exe", "RootCA.crt"],
+  "os_managed_top_level": [".Spotlight-V100", ".fseventsd", ".Trashes", ".TemporaryItems", ".DS_Store", "System Volume Information", "$RECYCLE.BIN"]
+}

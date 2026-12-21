@@ -2,10 +2,10 @@
  * claude.session.start（2026-12-18・Human 決定「Duet から Mac mini の Claude Code を使う」・docs/claude-code-remote.md）。
  * 承認（human_required・Duet のカードか Mac の端末）の後だけ、Mac mini で Claude Code の新しいセッションを background で始める：
  *
- *   ~/.local/bin/claude --bg --remote-control <name> --permission-mode default -- <prompt>
+ *   ~/.local/bin/claude --bg --remote-control <name> --permission-mode auto -- <prompt>
  *
  * 守り（文ではなく code で強制）：
- *   - 権限は default 固定（道具ごとに Human が claude.ai／Duet の画面で許可）。bypassPermissions・--dangerously-skip-permissions・他の mode は組み立てに存在しない
+ *   - 権限は auto 固定（2026-12-21 Human 決定：普段どおり自動モード。deny〈approve_task・reject_task〉と Hook の拒否は auto でも効く）。bypassPermissions・dontAsk・--dangerously-skip-permissions・他の mode は組み立てに存在しない
  *   - prompt は argv の 1 要素（shell を通さない・`--` の後ろ＝先頭が - でも option と読まれない）
  *   - env は許可した名前だけを新しく作る（HOME・PATH・USER・LANG・TMPDIR）。ANTHROPIC_*・CLAUDE_CODE_*・CLAUDECODE・VSCODE_*・CURSOR_* 等は process.env から写さない
  *     （従量課金の鍵を持ち込まない＝claude.ai の login〈Max の定額〉だけを使う）
@@ -24,7 +24,7 @@ export const FOLDERS = Object.freeze({
   'e-nexus-runtime': 'e-nexus-runtime',
   'e-nexus-decision-layer': path.join('e-nexus-runtime', 'e-nexus-decision-layer'),
 });
-export const PERMISSION_MODE = 'default';
+export const PERMISSION_MODE = 'auto';
 export const OPEN_HINT = 'claude.ai/code の Remote Control（Mac mini）か Duet';
 /** 子 process に渡してよい環境変数の名前（これ以外は渡さない） */
 export const ENV_ALLOW = Object.freeze(['HOME', 'PATH', 'USER', 'LANG', 'TMPDIR']);

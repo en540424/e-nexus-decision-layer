@@ -369,6 +369,11 @@ test('Duet が毎回読む使い方（VPS の受け口）：普通の言葉・ta
   assert.match(USAGE_RULES, /answer ONCE/);
   assert.match(USAGE_RULES, /You can NEVER approve on your own/);
   assert.match(USAGE_RULES, /awaiting_approval/);
+  // 2026-12-21 の Duet 画面の試験：file.search だけを呼び、Dropbox を「決まりどおり見ていない」と答えた → find は必ず work.request・Dropbox は Mac mini 経由で全体
+  assert.match(USAGE_RULES, /ALWAYS submit work\.request kind "find", never a single file\.search/);
+  assert.match(USAGE_RULES, /Do NOT use your own Dropbox or Google Drive connectors for company documents/);
+  assert.match(USAGE_RULES, /Mac mini受付/);
+  assert.match(USAGE_RULES, /t7-guide/);
   const submit = TOOLS.find((t) => t.name === 'submit_task').description;
   assert.match(submit, /work\.request/);
   assert.match(submit, /never ask them for intent names or keys/);

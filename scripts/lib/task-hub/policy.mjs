@@ -110,6 +110,9 @@ export function validateConfig(c) {
     const ca = c.card_approval;
     if (!ca || typeof ca !== 'object' || Array.isArray(ca) || typeof ca.enabled !== 'boolean' || !Array.isArray(ca.sources) || ca.sources.some((x) => typeof x !== 'string' || !Object.hasOwn(c.sources, x) || x === 'human-cli') || Object.keys(ca).some((k) => k !== 'enabled' && k !== 'sources')) bad('card_approval');
   }
+  // Dropbox の受付（2026-12-21・docs/t7-inbox.md）：{ state: "<絶対 path>" }＝状況を status.query・写しに出す。T7 のメモ：{ enabled: boolean }
+  if (c.inbox !== undefined && !(c.inbox && typeof c.inbox === 'object' && !Array.isArray(c.inbox) && typeof c.inbox.state === 'string' && c.inbox.state.startsWith('/') && Object.keys(c.inbox).length === 1)) bad('inbox');
+  if (c.t7_memo !== undefined && !(c.t7_memo && typeof c.t7_memo === 'object' && !Array.isArray(c.t7_memo) && typeof c.t7_memo.enabled === 'boolean' && Object.keys(c.t7_memo).length === 1)) bad('t7_memo');
   if (c.business_backup_dir !== undefined && (typeof c.business_backup_dir !== 'string' || !c.business_backup_dir.startsWith('/'))) bad('business_backup_dir');
   return c;
 }

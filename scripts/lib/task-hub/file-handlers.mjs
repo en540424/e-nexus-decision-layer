@@ -29,8 +29,8 @@ function guard(fn) {
 }
 
 export const FILE_HANDLERS = Object.freeze({
-  'file.search': { resumable: true, group: 'files', run: guard(({ cfg, business, params, now }) => searchFiles({ cfg, business, query: params.query, area: params.area ?? null, ext: params.ext ?? null, modifiedAfter: params.modified_after ?? null, limit: params.limit ?? 10, now })) },
-  'file.read': { resumable: true, group: 'files', run: guard(({ cfg, business, params, signal }) => readLocalFile({ cfg, business, area: params.area, rel: params.path, sheet: params.sheet ?? null, query: params.query ?? null, fromLine: params.from_line ?? 1, pdf: { timeoutMs: 40_000, signal } })) }, // PDF は handler の 60 秒より先に切る（監査 L-2）
+  'file.search': { resumable: true, group: 'files', run: guard(({ cfg, task, business, params, now }) => searchFiles({ cfg, business, query: params.query, area: params.area ?? null, ext: params.ext ?? null, modifiedAfter: params.modified_after ?? null, limit: params.limit ?? 10, now, source: task.source })) },
+  'file.read': { resumable: true, group: 'files', run: guard(({ cfg, task, business, params, signal }) => readLocalFile({ cfg, business, area: params.area, rel: params.path, sheet: params.sheet ?? null, query: params.query ?? null, fromLine: params.from_line ?? 1, pdf: { timeoutMs: 40_000, signal }, source: task.source })) }, // PDF は handler の 60 秒より先に切る（監査 L-2）
   // 同じ task の再実行は manifest の版を返す（2 つ作らない）＝resumable
   'draft.write': { resumable: true, group: 'files', run: guard(({ cfg, task, business, params, now }) => writeDraft({ cfg, business, task, params, now })) },
 });

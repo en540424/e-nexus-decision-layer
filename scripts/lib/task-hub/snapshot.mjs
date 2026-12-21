@@ -17,6 +17,7 @@ import { HANDLERS } from './handlers.mjs';
 import { freshness as vaultFreshness } from '../vault/reader.mjs';
 import { approvalNotice } from './approval-card.mjs';
 import { MAX_BODY_BYTES } from './wire.mjs';
+import { inboxView } from '../inbox/dropbox-inbox.mjs';
 
 export const SNAPSHOT_REF_PREFIX = 'snapshot.';
 export const snapshotRef = (business) => `${SNAPSHOT_REF_PREFIX}${business}`;
@@ -213,6 +214,8 @@ export async function buildSnapshots({ store, config, policy, now = Date.now(), 
         }
       }
       if (!body.runtime && !body.tasks) continue; // 読める物が無い依頼元・business は置かない
+      // Dropbox の Mac mini受付（2026-12-21）：status.query の詳細に無い業務（e-step）にも、その業務の受付の分を
+      if (!body.runtime?.inbox) { const v = inboxView(config, business, now); if (v) body.inbox = v; }
       // 出せる intent と、Mac での扱い（2026-12-07）：auto＝次の回（最大約 5 分）に無人で実行・human_required＝Mac で Human の承認の後。
       // 「全部が提案だけ」と Duet が思い込まない（VPS の説明文は承認の要る物の話）。台帳と config だけで決まる class（policy.reach）
       body.capabilities = capabilitiesFor(policy, source, business);

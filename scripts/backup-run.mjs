@@ -88,10 +88,23 @@ export function keyAttested({ home, passphrase }) {
   }
 }
 
-/** 宛先は api.github.com の固定。redirect に従わない。token は header だけ */
+/**
+ * 送る前に接続が閉じられた印（HTTP/2 の GOAWAY・送る前の socket の切断）。2026-12-16〜20 の失敗 5 回の原因（2026-12-21 調べ）：
+ * GitHub が 403 の応答の後に HTTP/2 の接続を GOAWAY で閉じ、その接続に乗った次の PUT が 6 ms で失敗していた（launchd の Background の回で再現・端末では時刻の差で通る）。
+ * GOAWAY の後の stream は相手が処理していない（RFC 9113 §6.8）＝やり直しても二重にならない。時間切れ（abort）はやり直さない。
+ */
+export function connectionClosedBeforeSend(err) {
+  if (err?.name === 'AbortError') return false;
+  const c = err?.cause ?? {};
+  const text = `${c.message ?? ''} ${err?.message ?? ''}`;
+  return /GOAWAY/i.test(text) || ['UND_ERR_INFO', 'UND_ERR_SOCKET', 'ECONNRESET', 'EPIPE'].includes(c.code) && /GOAWAY|other side closed|socket hang up|ECONNRESET|EPIPE/i.test(text);
+}
+
+/** 宛先は api.github.com の固定。redirect に従わない。token は header だけ。接続が送る前に閉じられた時だけ 1 回やり直す */
 function makeApi({ token, fetchImpl, timeoutMs = HTTP_TIMEOUT_MS }) {
   let expires = null;
-  const api = async (method, resource, { body = null, accept = 'application/vnd.github+json', raw = false } = {}) => {
+  const api = async (method, resource, opts = {}, attempt = 0) => {
+    const { body = null, accept = 'application/vnd.github+json', raw = false } = opts;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -106,7 +119,8 @@ function makeApi({ token, fetchImpl, timeoutMs = HTTP_TIMEOUT_MS }) {
       if (Number.isFinite(seen)) expires = new Date(seen).toISOString();
       if (raw) return { status: res.status, bytes: res.status === 200 ? Buffer.from(await res.arrayBuffer()) : null };
       return { status: res.status, limited: isRateLimited(res), json: await res.json().catch(() => null) };
-    } catch {
+    } catch (err) {
+      if (attempt === 0 && connectionClosedBeforeSend(err)) { clearTimeout(timer); return api(method, resource, opts, 1); }
       throw new Stop('github_unreachable');
     } finally {
       clearTimeout(timer);
