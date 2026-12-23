@@ -26,10 +26,16 @@ const HOLD_MS = 24 * HOUR;
 /** 30 分ごとの job の 2 回先（時刻の揺れで 1 回延びないよう 1 時間より短く） */
 const TWO_RUNS_MS = 45 * 60_000;
 
+/** 30 分ごとの job の次の回（時刻の揺れで 1 回延びないよう 30 分より短く） */
+const NEXT_RUN_MS = 20 * 60_000;
+
 const CHECK = '確認';
 const ACT = '要対応';
 const IF_UNKNOWN = '心当たりがなければ要対応';
 const name = (id) => id.slice(id.indexOf(':') + 1);
+
+const entranceWhat = (value) => ({ down: 'VPS の n8n に届かない（n8n か VPS が止まっている）', inactive: 'n8n は動いているが workflow が止まっている', unreachable: '外から応答が無い（Cloudflare か VPS）', config_invalid: '見張りの設定 entrances.json が読めない' })[value] ?? '応答がいつもと違う';
+const ENTRANCE_ACTION = '要対応（Claude Code に「電話の入口が止まった」と伝える）';
 
 /** [id の形, 基準]。上から最初に合ったもの。target は関数でもよい */
 const RULES = Object.freeze([
@@ -47,6 +53,9 @@ const RULES = Object.freeze([
   [/^hermes_isolation$/, { target: 'Hermes の隔離', what: '崩れている', action: ACT, noCooldown: true, codes: true, flap: '崩れては戻るを繰り返している' }],
   [/^status_summary$/, { target: 'Hermes への状態の要約', what: '書けない状態が続いている', action: CHECK }],
   [/^heartbeat$/, { target: '外部の死活監視への生存信号', what: '送れない状態が続いている', action: CHECK }],
+  // 外の入口（2026-12-23）：次の回も同じなら重大として知らせる（止まっている間は電話に出られない）。回復も知らせる
+  [/^phone_entrance$/, { target: '電話 AI 受付の入口', what: entranceWhat, action: ENTRANCE_ACTION, hold: NEXT_RUN_MS, promote: true, hideValue: true, flap: '止まっては戻るを繰り返している' }],
+  [/^discord_entrance$/, { target: 'Discord の電話帳登録の入口', what: entranceWhat, action: ENTRANCE_ACTION, hold: NEXT_RUN_MS, promote: true, hideValue: true, flap: '止まっては戻るを繰り返している' }],
   [/^hermes_restarted$/, { target: 'Hermes', what: '再起動を繰り返している', action: CHECK, burst: true }],
   [/^hermes_files_changed$/, { target: 'Hermes の固定ファイル', what: '変更された', action: IF_UNKNOWN }],
   [/^monitor_config_changed$/, { target: '監視の定義か安全 policy', what: '変更された', action: IF_UNKNOWN }],

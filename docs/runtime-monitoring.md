@@ -11,6 +11,7 @@ host-health を中心にした、決定的な監視（AI を呼ばない）の�
 | `scripts/lib/runtime-guard.mjs` | Hermes の常駐と隔離・repo・relay・バックアップ・設定の改変 | host-health の中で動く |
 | `scripts/lib/github-guard.mjs` | GitHub の公開範囲・CI・repo の異常 | token が Keychain にある時だけ（§4） |
 | `scripts/lib/heartbeat.mjs`・`deploy/vps-heartbeat/` | 外部の死活監視（§3-1） | Keychain に入るまで何もしない・VPS の導入は Human |
+| `scripts/lib/entrance-watch.mjs` | 外の入口（電話 AI 受付・Discord の電話帳登録）（§3-2） | `mac-runtime-state/entrances.json` がある時だけ GET を送る |
 | `scripts/lib/alert-policy.mjs` | 知らせる基準と本文の文（§2） | host-health の中で動く |
 | `scripts/lib/quarterly-report.mjs` | 四半期の運用要約（§2-1） | host-health の中で動く |
 | `scripts/host-health-watchdog.mjs` | host-health の停止を別の job から見る | 毎時 :35。監視専用で何も再起動しない |
@@ -132,6 +133,16 @@ watchdog は監視専用：Hermes・Mac・Trading Lab を含めて何も再起�
 - VPS・Cloudflare・Discord の停止は知らせられない
 
 防御の範囲と限界の監査の結果は private の Vault（MA-22）に置く。
+
+### 3-2. 外の入口（電話 AI 受付・Discord・2026-12-23）
+
+VPS の再起動の後に n8n が起動に失敗したまま 5 週間気づけなかったので足した。host-health の 1 回分ごとに、外から Cloudflare → VPS → n8n を通して GET を 1 回送る（失敗した時だけもう 1 回・1 回 5 秒まで）。鍵も本文も送らない。
+
+- 設定は `mac-runtime-state/entrances.json`（`{"schema":"entrances/v1","entrances":{"phone":"https://…","discord":"https://…"}}`・0600）。公開の repo に URL を書かない。無ければ項目も通信も無い
+- **置いてよいのは POST 専用の Webhook だけ**。n8n は GET に 404（`not registered for GET requests`）を返すだけで workflow は動かない。GET を受ける Webhook を置くと見張りのたびに動く
+- 項目は `phone_entrance`・`discord_entrance`。値：`ok`／`down`（5xx・n8n か VPS が止まっている）／`inactive`（n8n は動いているが workflow が止まっている）／`unreachable`（応答なし）／`unexpected`（いつもと違う応答）／`config_invalid`
+- 1 回目は記録だけ。次の回（30 分後）も異常なら重大として知らせ、回復も 1 回知らせる。Mac の回線が無い間の応答なしは数えない
+- 見えないもの：Twilio・転送の設定、workflow の途中の失敗（録音・文字起こし・Discord への送信）
 
 ## 4. GitHub
 

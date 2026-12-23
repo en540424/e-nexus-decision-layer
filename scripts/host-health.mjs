@@ -13,6 +13,7 @@
  *   既定で lib/runtime-guard.mjs の見張りも回す（2026-11-04。Hermes の常駐と隔離・repo の未 push・relay の未送信・Time Machine。--no-guard で外す）。
  *   --github-owner と --github-credential を付けた時だけ lib/github-guard.mjs の見張りも回す（GitHub の公開範囲・CI。GET だけ。Keychain に token が無ければ通信しない）。
  *   --heartbeat の時は 1 回分の最後に外の死活監視へ生存信号を送る（lib/heartbeat.mjs。時刻と署名だけ。Keychain に無ければ通信しない。2026-11-05 H6）。
+ *   mac-runtime-state/entrances.json がある時は外の入口（電話 AI 受付など）へ GET を 1 回送って生きているかを見る（lib/entrance-watch.mjs。鍵も本文も送らない。2026-12-23）。
  *   --hermes-user の時は 1 回分の最後に Hermes へ状態の要約を書く（lib/runtime-status-summary.mjs の水準と件数・lib/runtime-brief.mjs の整理済みの要約と読み方。2026-11-05）。
  * 見ないもの：Trading Lab の process・VM・MT5・状態ファイル・Monitor。LIVE の状態は Trading Lab の Monitor の担当で、ここでは報告しない。
  *   process の一覧・command line・パス・IP・ホスト名は記録にも通知にも出さない（load・メモリはシステム全体の値だけ）。
@@ -43,6 +44,7 @@ import { GUARD_BINS, HERMES_LABEL, RELAY_REPO, collectGuard, defaultGuard, evalu
 import { STATUS_DIR, buildStatusSummary, writeStatusSummary } from './lib/runtime-status-summary.mjs';
 import { BRIEF_FILE, GUIDE_FILE, GUIDE_TEXT, boundaryViolations, buildBrief } from './lib/runtime-brief.mjs';
 import { heartbeatItem, nextHeartbeat, sendHeartbeat } from './lib/heartbeat.mjs';
+import { entranceItems, observeEntrances } from './lib/entrance-watch.mjs';
 import { GITHUB_OWNER, collectGithub, evaluateGithub, evaluateGithubEvents, nextGithubState } from './lib/github-guard.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -51,6 +53,8 @@ export const DEFAULT_STATE_DIR = path.join(REPO, 'data', 'host-health');
 export const DEFAULT_TASK_HUB = path.join(REPO, '..', 'mac-runtime-state', 'task-hub');
 /** docomo-mail-lab の bin/dml-fetch.mjs の state（fetch-last.json がある時だけ見る・2026-11-13） */
 export const DEFAULT_DOCOMO_STATE = path.join(REPO, '..', 'mac-runtime-state', 'docomo-mail');
+/** 外の入口の見張りの設定 entrances.json の置き場（ある時だけ見る・2026-12-23） */
+export const DEFAULT_ENTRANCE_DIR = path.join(REPO, '..', 'mac-runtime-state');
 export const STATE_SCHEMA = 'host-health-state/v1';
 export const ALLOWED_BINS = Object.freeze(['/bin/df', '/usr/sbin/sysctl', '/usr/bin/pmset', '/sbin/route', '/bin/launchctl', '/bin/ps', '/usr/bin/du', '/usr/bin/pgrep', ...GUARD_BINS]);
 /** 初期値（2026-10-21。Mac mini の目安で、実測で見直す） */
@@ -529,6 +533,7 @@ const VALUE_SHAPES = Object.freeze([
   [/^host_health$/, /^(?:disabled|state_unwritable)$/],
   [/^status_summary$/, /^(?:written|not_configured|dir_unsafe|write_failed|boundary_blocked)$/],
   [/^heartbeat$/, /^(?:sent|failed|rejected|config_invalid)$/],
+  [/^(?:phone|discord)_entrance$/, /^(?:ok|down|inactive|unreachable|unexpected|config_invalid)$/],
   [/^task_hub_cycle$/, /^(?:ok|paused|paused_breaker|not_configured|stale|problem(?: (?:pull|intake|run|collect_hermes|push|business)(?:,(?:pull|intake|run|collect_hermes|push|business)){0,5})?)$/],
   [/^business_backup$/, /^(?:ok|problem|stale|config_invalid|no_credentials)$/],
   [/^task_hub_approval$/, /^\d{1,3}$/],
@@ -787,7 +792,7 @@ export async function runQuarterly({ stateDir, prev, at, paused, webhook, webhoo
 }
 
 /** 1 回分。run・uid・post・now を差し替えて test する */
-export async function runHostHealth({ stateDir = DEFAULT_STATE_DIR, dataDirs = [path.join(REPO, 'data')], hermesUser = null, guard = null, github = null, statusDir = null, heartbeat = null, webhookCheck = null, webhook = null, webhookFormat = 'json', run, uid, now = () => new Date(), post = postAlerts, taskHub = null, taskHubScheduled = false, docomoState = null, nodApp = null, devSessions = null }) {
+export async function runHostHealth({ stateDir = DEFAULT_STATE_DIR, dataDirs = [path.join(REPO, 'data')], hermesUser = null, guard = null, github = null, statusDir = null, heartbeat = null, webhookCheck = null, webhook = null, webhookFormat = 'json', run, uid, now = () => new Date(), post = postAlerts, taskHub = null, taskHubScheduled = false, docomoState = null, nodApp = null, devSessions = null, entrances = null }) {
   const at = now().toISOString();
   try {
     mkdirSync(stateDir, { recursive: true, mode: 0o700 });
@@ -806,6 +811,7 @@ export async function runHostHealth({ stateDir = DEFAULT_STATE_DIR, dataDirs = [
       writeState(stateDir, prev);
     }
     const { paused, expired } = pauseState(stateDir, at);
+    const watchingEntrances = entrances ? entrances().catch(() => []) : null; // 資源の読み取りと並べて待つ（全体の予算を延ばさない）
     const o = await collect({ run, uid, dataDirs, hermesUser, guard, github, nowIso: at });
     const gap = monitorGapEvent(prev, at);
     const jobRuns = jobRunsCheck(o.jobs, prev?.job_runs, at);
@@ -831,6 +837,8 @@ export async function runHostHealth({ stateDir = DEFAULT_STATE_DIR, dataDirs = [
     }
     // Cursor 非依存の作業の job（2026-11-23・docs/dev-session.md）：保存先がある時だけ。exit の記録が無いまま screen が消えた job（logout・再起動・強制終了）を件数なしで知らせる
     if (devSessions) { const d = await import('./lib/dev-session.mjs').then((m) => m.devSessionsItem(devSessions)).catch(() => ({ id: 'dev_sessions', level: 'warn', value: 'check_failed', kind: 'state' })); if (d) items.push(d); }
+    // 外の入口（電話 AI・Discord。entrances.json がある時だけ・2026-12-23・lib/entrance-watch.mjs）
+    if (watchingEntrances) items.push(...entranceItems(await watchingEntrances, { hasRoute: Boolean(o.route?.interface) }));
     // 判定の前に確かめる（今回の結果で知らせる）
     const webhookState = !webhookCheck ? null : webhookCheckDue(prev?.webhook_check, at)
       ? { at, code: await Promise.race([webhookCheck(), new Promise((resolve) => { setTimeout(resolve, WEBHOOK_CHECK_BUDGET_MS, 'unreachable').unref(); })]).catch(() => 'unreachable') }
@@ -1028,6 +1036,7 @@ async function main(argv) {
     docomoState: path.resolve(DEFAULT_DOCOMO_STATE),
     nodApp: '/Applications/Nod.app',
     devSessions: path.join(process.env.HOME ?? '', 'e-nexus-runtime', 'mac-runtime-state', 'dev-sessions'),
+    entrances: () => observeEntrances(path.resolve(DEFAULT_ENTRANCE_DIR)),
   });
   clearTimeout(deadline);
   if (a.json && r.items) console.log(JSON.stringify({ component: 'edl-host-health', ...r }, null, 2));

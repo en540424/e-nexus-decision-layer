@@ -18,7 +18,7 @@ const DAY = 86_400_000;
 /** 読む側の時計のずれの許容。これより先の時刻の要約は信じない */
 const CLOCK_SKEW_MS = 5 * 60_000;
 /** 名前を出してよい項目。repo・job・GitHub は群にまとめて件数だけ */
-const NAMED = Object.freeze(['disk_free_gib', 'memory_pressure', 'swap_used_gib', 'load_15m', 'thermal', 'power', 'network_default_route', 'data_gib', 'hermes_rss_gib', 'hermes_service', 'backup_time_machine', 'backup_archive', 'backup_history', 'credential_backup_token', 'heartbeat', 'notify_channel', 'relay_outbox', 'github_api']);
+const NAMED = Object.freeze(['disk_free_gib', 'memory_pressure', 'swap_used_gib', 'load_15m', 'thermal', 'power', 'network_default_route', 'data_gib', 'hermes_rss_gib', 'hermes_service', 'backup_time_machine', 'backup_archive', 'backup_history', 'credential_backup_token', 'heartbeat', 'phone_entrance', 'discord_entrance', 'notify_channel', 'relay_outbox', 'github_api']);
 const GROUPED = Object.freeze([['repos', (id) => id.startsWith('repo:')], ['jobs', (id) => id.startsWith('job:')], ['github', (id) => id.startsWith('github:')]]); // github_api は token の話なので群に混ぜない（担当が違う）
 const GROUP_RULE = Object.freeze({ repos: 'repo:x', jobs: 'job:x', github: 'github:x' });
 const LEVELS = ['ok', 'warn', 'crit', 'unknown'];

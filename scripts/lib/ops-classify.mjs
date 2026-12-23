@@ -32,6 +32,7 @@ const TABLE = Object.freeze([
   [/^github_api$/, { class: 'human', cause: 'GitHub の見張りの token の失効か期限切れ、または GitHub の障害', next: 'token なら Human が更新する。障害なら待つ', checks: ['docs/runtime-monitoring.md §10'] }],
   [/^github:/, { class: 'ai', cause: 'CI の失敗か repo の状態の変化', next: 'Claude Code が原因を調べる。公開範囲の変更は Human', checks: ['gh run list'] }],
   [/^heartbeat$/, { class: 'human', cause: '外部の死活監視へ信号が届かない。回線・Tunnel・受け側のどれか', next: 'Human が VPS と Cloudflare を確かめる（AI は SSH しない）', checks: ['node scripts/heartbeat-test.mjs'] }],
+  [/^(?:phone|discord)_entrance$/, { class: 'human', cause: '外の入口（Cloudflare → VPS → n8n）が応えない。n8n の停止・workflow の停止・Tunnel のどれか', next: 'Claude Code が値のコードで見分け、VPS を読む 1 行を作る。SSH と起動は Human', checks: ['node scripts/host-health.mjs --report --days 1', 'docs/runtime-monitoring.md §3-2'] }],
   [/^notify_channel$/, { class: 'human', cause: '通知の Webhook の失効か削除', next: 'Human が Webhook を作り直す', checks: ['bash deploy/macos/connect-discord-alerts.sh'] }],
   [/^status_summary$/, { class: 'ai', cause: '要約を書けない。フォルダの権限か入力境界の検査', next: 'Claude Code が記録のコードを確かめる', checks: ['ls -ld /Users/Shared/e-nexus-hermes/status'] }],
   [/^task_hub_cycle$/, { class: 'ai', cause: 'Task Hub の回（VPS からの取得・取り込み・実行・結果の返却）の失敗か停止', next: 'Claude Code が手で 1 回回して段ごとの code を見る（VPS が止まっていても依頼は VPS に 7 日残る）', checks: ['node scripts/task-hub-cycle.mjs'] }],
