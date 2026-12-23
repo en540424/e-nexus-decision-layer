@@ -193,3 +193,13 @@ export function t7Accessible(root, { timeoutMs = 5000, now = Date.now(), spawn =
   accessCache.set(root, { at: now, ok });
   return ok;
 }
+
+/** 今日（日本時間）の HH:MM を ms に。今の時刻より前なら翌日の物（夜中に始めて朝に止まる）。形が違えば Infinity（t7-mirror.mjs から移した・2026-12-23） */
+export function untilMs(hhmm, now = Date.now()) {
+  const m = /^(\d{2}):(\d{2})$/.exec(hhmm ?? '');
+  if (!m) return Infinity;
+  const jst = new Date(now + 9 * 3_600_000);
+  let t = Date.UTC(jst.getUTCFullYear(), jst.getUTCMonth(), jst.getUTCDate(), Number(m[1]), Number(m[2])) - 9 * 3_600_000;
+  if (t <= now) t += 24 * 3_600_000;
+  return t;
+}

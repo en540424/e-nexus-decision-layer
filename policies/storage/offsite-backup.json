@@ -1,0 +1,36 @@
+{
+  "schema": "enexus-offsite-backup-v1",
+  "updated": "2026-12-23",
+  "$comment": "家の外の控え（3 つ目の控え・2026-12-22 Human 決定・docs/offsite-backup.md）。T7 の大事な物だけを、会社の Dropbox の控え専用の場所（書く app の App folder の中 /アプリ/EN-AI-Output/Mac mini控え/）へ、夜中にネット経由で直接上げる。一方通行：T7 で消しても控えからは消さない（消す・動かす道は code に無い）。動画・素材・試験・AI-Media-Backup は入れない（T7 とハードディスクで持つ）。鍵・パスワードの入ったファイル、中を確かめられない file は入れない（除いた物の一覧は Mac の mac-runtime-state/offsite/excluded.json）。kinds に無い拡張子は上げない（許可した物だけ）。",
+  "root": "/Mac mini控え",
+  "brands": ["E-STEP", "E-NEXUS"],
+  "limit_gib": 200,
+  "warn_percent": 80,
+  "account_reserve_gib": 100,
+  "max_file_mib": 100,
+  "max_bytes_per_sec": 1048576,
+  "hold_updates": { "min": 50, "percent": 20 },
+  "sources": [
+    { "from": "00_はじめに読む", "to": "E-NEXUS/00_はじめに読む", "what": "T7 の地図と使い方" },
+    { "from": "01_E-STEP/01_開発", "to": "E-STEP/01_開発", "what": "E-STEP のアプリの開発の記録" },
+    { "from": "01_E-STEP/04_書類", "to": "E-STEP/04_書類", "what": "E-STEP の書類" },
+    { "from": "01_E-STEP/05_受付から来た物", "to": "E-STEP/05_受付から来た物", "what": "受付から来た E-STEP の書類・写真" },
+    { "from": "01_E-STEP/06_メモ", "to": "E-STEP/06_メモ", "what": "Duet で置いた E-STEP のメモ" },
+    { "from": "02_E-NEXUS/01_開発", "to": "E-NEXUS/01_開発", "what": "E-NEXUS のアプリの開発の記録" },
+    { "from": "02_E-NEXUS/04_書類", "to": "E-NEXUS/04_書類", "what": "E-NEXUS の書類" },
+    { "from": "02_E-NEXUS/05_受付から来た物", "to": "E-NEXUS/05_受付から来た物", "what": "受付から来た E-NEXUS の書類・写真" },
+    { "from": "02_E-NEXUS/06_メモ", "to": "E-NEXUS/06_メモ", "what": "Duet で置いた E-NEXUS のメモ" },
+    { "from": "03_AI基盤/01_開発", "to": "E-NEXUS/03_AI基盤/01_開発", "what": "両方で使う AI の仕組みの開発の記録" },
+    { "from": "03_AI基盤/02_ノートPCの控え", "to": "E-NEXUS/03_AI基盤/02_ノートPCの控え", "what": "ノートPCの設定の控え（中に鍵があれば入れない）" }
+  ],
+  "kinds": {
+    "text": ["txt", "md", "csv", "tsv", "json", "jsonl", "log", "yml", "yaml", "toml", "xml", "html", "htm", "css", "js", "mjs", "cjs", "ts", "tsx", "jsx", "py", "sql", "sh", "ps1", "diff", "patch", "svg", "ics", "vcf"],
+    "office": ["docx", "xlsx", "xlsm", "pptx"],
+    "old_office": ["doc", "xls", "ppt"],
+    "pdf": ["pdf"],
+    "image": ["jpg", "jpeg", "png", "gif", "webp", "heic", "tif", "tiff", "bmp"],
+    "drawing": ["dwg", "dxf", "jww", "jwc", "sfc", "p21"],
+    "zip": ["zip"],
+    "tar": ["tgz", "tar", "gz"]
+  }
+}

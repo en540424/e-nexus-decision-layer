@@ -13,6 +13,7 @@
 import { createHash } from 'node:crypto';
 import { closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, statfsSync, unlinkSync, utimesSync, writeFileSync, appendFileSync } from 'node:fs';
 import path from 'node:path';
+import { attachDisk, detachDisk, rememberDisk, volumeUuid } from './hikae-disk.mjs';
 import { GIB, jstParts, loadT7Layout, nfc, t7Accessible, t7Mounted } from './t7.mjs';
 
 export const MARKER = '.enexus-hikae.json';
@@ -177,12 +178,28 @@ export function mirrorOnce({ source, target, now = Date.now(), until = Infinity,
   return r;
 }
 
-/** 夜の 1 回（CLI と launchd）。ディスクが無い・T7 が無い時は静かに何もしない */
-export function nightly({ layout = loadT7Layout(), source = layout.volume, volumes = '/Volumes', until, now = Date.now(), log, mounted = (r) => t7Mounted(r) && t7Accessible(r) } = {}) {
+/**
+ * 夜の 1 回（CLI と launchd）。ディスクが無い・T7 が無い時は静かに何もしない。
+ * state（Mac の状態の folder）がある時（2026-12-23）：印のあるディスクが見えなければ、覚えているディスクをつなぎ直してから写し、終わったら（途中で止まった・失敗した時も）取り外す。
+ * 返り値の disk_attach・disk_detach に結果。取り外せない時は無理に外さない（in_use）
+ */
+export function nightly({ layout = loadT7Layout(), source = layout.volume, volumes = '/Volumes', until, now = Date.now(), log, mounted = (r) => t7Mounted(r) && t7Accessible(r), state = null, disk = { attach: attachDisk, detach: detachDisk, uuid: volumeUuid }, mirror = mirrorOnce } = {}) {
   if (!mounted(source)) return { status: 'no_t7' };
-  const { found } = findTargets({ volumes, exclude: [source] });
-  if (found.length === 0) return { status: 'no_disk' };
-  if (found.length > 1) return { status: 'several_disks', count: found.length };
-  const r = mirrorOnce({ source, target: found[0], now, until, layout, log });
-  return { status: r.errors.length ? 'done_with_errors' : r.stopped ? `stopped_${r.stopped}` : 'done', disk: path.basename(found[0]), ...r };
+  let { found } = findTargets({ volumes, exclude: [source] });
+  const extra = {};
+  if (!found.length && state) {
+    extra.disk_attach = disk.attach(state);
+    if (extra.disk_attach === 'attached') ({ found } = findTargets({ volumes, exclude: [source] }));
+  }
+  if (found.length === 0) return { status: extra.disk_attach === 'attached' ? 'no_marker' : extra.disk_attach === 'attach_failed' ? 'attach_failed' : 'no_disk', ...extra };
+  if (found.length > 1) return { status: 'several_disks', count: found.length, ...extra };
+  const target = found[0];
+  let out;
+  try {
+    if (state) { try { rememberDisk(state, disk.uuid(target)); } catch { extra.disk_not_remembered = true; } } // 覚えられなくても、写して外す（独立検品 L2）
+    const r = mirror({ source, target, now, until, layout, log });
+    out = { status: r.errors.length ? 'done_with_errors' : r.stopped ? `stopped_${r.stopped}` : 'done', disk: path.basename(target), ...r };
+  } catch (e) { out = { status: 'failed', code: e?.code ?? 'failed', disk: path.basename(target) }; }
+  if (state) { try { extra.disk_detach = disk.detach(target, { marker: MARKER }); } catch { extra.disk_detach = 'failed'; } }
+  return { ...out, ...extra };
 }

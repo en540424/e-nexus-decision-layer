@@ -55,7 +55,7 @@ test('別名はどれも正式な view と同じ答え。台帳の enum は VIEW
   await fromBot(envelope({ intent: 'hermes.task', params: { title: 't', body: 'b' } }));
   await fromBot(envelope({ intent: 'note.record', params: { text: 'x'.repeat(501) } })); // rejected
   await run();
-  const strip = (res) => ({ view: res.view, total: res.total, refs: res.items.map((i) => i.task_ref).sort() });
+  const strip = (res) => ({ view: res.view, total: res.total, refs: (res.items ?? []).map((i) => i.task_ref).sort() }); // writers（2026-12-23）は依頼の一覧ではなく台帳
   const canon = {};
   for (const v of VIEW_NAMES) canon[v] = strip(board((await ask({ view: v, limit: 20 })).task_id).result);
   assert.deepEqual([canon.awaiting_approval.total, canon.succeeded.total >= 1, canon.failed.total, canon.hermes.total], [1, true, 1, 1]);

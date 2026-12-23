@@ -8,7 +8,8 @@
 #
 # 作る物：
 #   com.e-nexus.t7-inbox   5 分ごと：Dropbox の「Mac mini受付」→ T7（scripts/t7-inbox.mjs cycle）。300MB より大きい物は夜中 1〜5 時だけ取る
-#   com.e-nexus.t7-mirror  毎晩 2:30：T7 → 印のある外付けハードディスク（scripts/t7-mirror.mjs nightly --until 05:30）。ディスクが無ければ何もしない
+#   com.e-nexus.t7-mirror  毎晩 2:30：T7 → 印のある外付けハードディスク（scripts/t7-mirror.mjs nightly --until 05:30）。ディスクが無ければ何もしない。
+#                          先に家の外の控え（T7 の大事な物 → Dropbox の「Mac mini控え」・docs/offsite-backup.md）、写した後はディスクを取り外す
 # どちらも ProcessType Background・LowPriorityIO・Nice 10（Mac mini の Windows と MT5 に響かせない）。
 # 先にやること：node に T7（リムーバブルボリューム）を読む許可（docs/t7-inbox.md §5）。無いと受付は「T7 待ち」のまま何も消さない。
 set -euo pipefail

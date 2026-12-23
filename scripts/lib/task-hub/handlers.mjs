@@ -28,6 +28,8 @@ import { hostMetrics } from '../host-metrics.mjs';
 import { hermesWorkOf, isHermesJobTask } from './work-route.mjs';
 import { makeWorkRequestHandler } from './work-handler.mjs';
 import { inboxView } from '../inbox/dropbox-inbox.mjs';
+import { backupsView } from '../t7/backup-view.mjs';
+import { buildLedger, writerProblem, writersView } from './writer-ledger.mjs';
 import { writeT7Memo } from '../t7/memo.mjs';
 
 export { fail, HandlerError };
@@ -102,6 +104,7 @@ const statusQuery = ({ task, store, config, now }) => {
   if (host) host.age_min = Math.max(0, Math.round((now - Date.parse(host.collected_at)) / 60_000));
   // Dropbox の Mac mini受付（2026-12-21・config.inbox がある時だけ）：その業務は受付できなかった物の名前まで、他の業務は数だけ
   const inbox = inboxView(config, task.business, now);
+  const backups = backupsView(config, now); // 控え 2 つの最後の結果（2026-12-23・config.backups がある時だけ）
   return {
     result: {
       ...base, ...(r.ok ? { monitor: r.brief.monitor, counts: r.brief.counts, sections } : {}),
@@ -109,6 +112,7 @@ const statusQuery = ({ task, store, config, now }) => {
       ...(suspended.length ? { suspended } : {}),
       ...(host ? { host } : {}),
       ...(inbox ? { inbox } : {}),
+      ...(backups ? { backups } : {}),
       cycle: cycle && typeof cycle.code === 'string' ? { code: cycle.code.slice(0, 40), at: typeof cycle.at === 'string' ? cycle.at.slice(0, 40) : null } : null,
     },
   };
@@ -120,6 +124,7 @@ const VIEWS = Object.freeze({
   failed: (t) => ['failed', 'blocked', 'stopped', 'expired', 'rejected'].includes(t.state),
   succeeded: (t) => t.state === 'succeeded',
   hermes: (t) => t.intent === 'hermes.task' || isHermesJobTask(t),
+  writers: () => false, // 2026-12-23：依頼の一覧ではなく、Vault の書き込みの担当の台帳（writer-ledger.mjs）
 });
 /**
  * view の別名（2026-11-16）。依頼元は LLM の Bot で、台帳の語を知らないまま普通の語で呼ぶ：本番で `{}` と `{"view":"pending"}` が失敗した。
@@ -130,6 +135,7 @@ export const VIEW_ALIASES = Object.freeze({
   failure: 'failed', failures: 'failed', error: 'failed', errors: 'failed',
   success: 'succeeded', done: 'succeeded', completed: 'succeeded',
   all: 'recent', latest: 'recent',
+  writer: 'writers', ledger: 'writers',
 });
 export const VIEW_NAMES = Object.freeze(Object.keys(VIEWS));
 export const VIEW_SUMMARY_ITEMS = 5;
@@ -142,7 +148,10 @@ function hermesOf(store, t) {
   return { status, ...(typeof note?.text === 'string' && (status === 'done' || status === 'failed') ? { summary: note.text } : {}) };
 }
 
-const taskStatus = ({ task, store }) => {
+/** 同じ依頼元・同じ business の依頼だけ（task.status と同じ範囲） */
+const mineOf = (store, task) => store.listTasks({ business: task.business }).filter((t) => t.source === task.source && t.task_id !== task.task_id);
+
+const taskStatus = ({ task, store, now }) => {
   const { task_ref: ref } = task.params;
   // 何も無い＝自分の依頼の新しい順（recent）。「さっきの仕事は？」を params なしで聞けるようにする（2026-11-16）
   const asked = task.params.view ?? (ref === undefined ? 'recent' : undefined);
@@ -150,6 +159,7 @@ const taskStatus = ({ task, store }) => {
   // task_ref と view の両方は受けない（どちらを聞いたのか決められない）。依頼元の形の誤りは想定内（runner の連続失敗に数えない＝Bot の誤った呼び方 3 回で queue 全体を PAUSE にしない・2026-11-13 監査 F3）
   if (ref !== undefined && view !== undefined) throw fail('params_task_ref_or_view', { expected: true });
   if (view !== undefined && !Object.hasOwn(VIEWS, view)) throw fail('params_view_unknown', { expected: true }); // 台帳の enum が先に止める。台帳と食い違った時の 2 重
+  if (view === 'writers') return { result: writersView(mineOf(store, task), now) };
   if (view !== undefined) {
     // 自分（同じ依頼元・同じ business）の依頼だけ。他の依頼元の承認待ちは件数だけ（存在の詳細を教えない）
     const limit = Number.isInteger(task.params.limit) ? Math.min(Math.max(task.params.limit, 1), 20) : 10;
@@ -229,7 +239,27 @@ function recordDictation({ task, store, now }) {
   return { result: { recorded: true, ...shown } };
 }
 
+/**
+ * Vault の書き込みの担当の記録（2026-12-23）。台帳は依頼そのものから組み立てる（writer-ledger.mjs）ので、ここは形を確かめて、今の重なりを返すだけ。
+ * メモの記録・朝のまとめ・T7 のメモには入れない（担当の記録で埋めない）
+ */
+const WRITER_ONLY = ['action', 'work', 'pc', 'scope'];
+function recordWriter({ task, store, now }) {
+  const p = task.params;
+  const wrong = writerProblem(p);
+  if (wrong) throw fail(wrong, { expected: true });
+  const others = mineOf(store, task);
+  const mine = (l) => l.active.find((x) => x.pc === p.pc && x.work === p.work);
+  const at = Date.parse(task.created_at);
+  if (p.action === 'release' && !mine(buildLedger(others.filter((t) => Date.parse(t.created_at) <= at), now))) throw fail('params_writer_not_active', { expected: true }); // 名前・PC の書き違いを黙って通さない
+  const view = writersView([...others, task], now);
+  const me = view.active.find((x) => x.pc === p.pc && x.work === p.work);
+  return { result: { recorded: true, action: p.action, work: p.work, pc: p.pc, ...(me?.overlaps_with ? { overlaps_with: me.overlaps_with } : {}), active_total: view.total } };
+}
+
 const noteRecord = ({ task, store, now, config }) => {
+  if (task.params.kind === 'writer') return recordWriter({ task, store, now });
+  if (WRITER_ONLY.some((k) => task.params[k] !== undefined)) throw fail('params_writer_only', { expected: true }); // 担当の項目はメモ・口述では使わない
   if (task.params.kind === 'dictation') return recordDictation({ task, store, now });
   if (task.params.site !== undefined || task.params.recorded_on !== undefined || task.params.channel !== undefined) throw fail('params_dictation_only', { expected: true }); // 口述の項目はメモでは使わない（どちらのつもりか決められない）
   const have = store.readRecords(task.business, 'notes');

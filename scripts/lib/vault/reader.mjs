@@ -67,7 +67,7 @@ const REDACT = [
   [/(?<![\w:])[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7}(?![\w:])/gi, (m) => (ipv6ish(m) ? '[伏せ字:IP]' : m)],
   [/\b(?:[\w-]+\.)+(?:local|lan|internal|ts\.net)\b/gi, '[伏せ字:host]'],
   [/(\/Users\/)[^/\s"'`)]+/g, '$1[伏せ字:user]'],
-  [/(\b[A-Za-z]:\\Users\\)[^\\\s"'`)]+/g, '$1[伏せ字:user]'],
+  [/(\b[A-Za-z]:[\\/]Users[\\/])[^\\/\s"'`)]+/g, '$1[伏せ字:user]'],
   [/(?<!\d)(?:\+81[- ]?|0)\d{1,4}-\d{1,4}-\d{3,4}(?!\d)/g, '[伏せ字:電話]'],
 ];
 
@@ -125,11 +125,17 @@ export function cleanDoc(lines) {
   return out;
 }
 
+/**
+ * Vault の直下で読ませてよい「決まりのファイル」（2026-12-23・Duet が Vault の決まりを確かめるため）。この 3 つだけ＝config で増やせない（減らすだけ）。
+ * 直下のほかの物（整理の記録・道具・設定）は読ませない
+ */
+export const ROOT_FILES = Object.freeze(['CLAUDE.md', 'README.md', 'AGENTS.md']);
 const AREA_ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
 /**
  * config.vault の形（local の config.json・Human が決める）：
  *   { dir: "/abs/Vault の clone", fetch_minutes?: 5〜1440（既定 10）,
  *     areas: { <id>: { prefix: "01_Projects/", label: "…", businesses: ["e-nexus", …] } }（1〜20）,
+ *     root_files?: { files: [ROOT_FILES の中から], businesses: [...] }（Vault 直下の決まりのファイル・area の id は root）,
  *     deny?: ["<path の部品>", …]（下限に足すだけ） }
  */
 export function validateVaultConfig(v, businesses) {
@@ -148,6 +154,12 @@ export function validateVaultConfig(v, businesses) {
     if (typeof a.label !== 'string' || !a.label || a.label.length > 40) bad(`areas.${id}.label`);
     if (!Array.isArray(a.businesses) || !a.businesses.length || a.businesses.some((b) => !businesses.includes(b))) bad(`areas.${id}.businesses`);
   }
+  if (Object.hasOwn(v.areas, 'root')) bad('areas.root is reserved');
+  if (v.root_files !== undefined) {
+    const f = v.root_files;
+    if (!f || !Array.isArray(f.files) || !f.files.length || f.files.some((x) => !ROOT_FILES.includes(x))) bad('root_files.files');
+    if (!Array.isArray(f.businesses) || !f.businesses.length || f.businesses.some((b) => !businesses.includes(b))) bad('root_files.businesses');
+  }
   if (v.deny !== undefined && (!Array.isArray(v.deny) || v.deny.length > 50 || v.deny.some((d) => typeof d !== 'string' || !d || d.length > 80))) bad('deny');
   return v;
 }
@@ -155,6 +167,7 @@ export function validateVaultConfig(v, businesses) {
 /** その business で読める area の一覧（area を指定した時はそれだけ・無ければ vault_area_not_allowed） */
 export function areasFor(v, business, area = null) {
   const all = Object.entries(v.areas).filter(([, a]) => a.businesses.includes(business));
+  if (v.root_files?.businesses.includes(business)) for (const f of v.root_files.files) all.push(['root', { prefix: f, exact: true }]);
   if (!all.length) throw vfail('vault_business_not_enabled');
   if (area === null || area === undefined) return all;
   const hit = all.filter(([id]) => id === area);
@@ -168,7 +181,7 @@ const deniedPath = (p, deny = []) => { const f = fold(p); return FLOOR_DENY.some
 export function pathAllowed(p, areas, deny = []) {
   if (typeof p !== 'string' || !p || p.includes('\0')) return false;
   if (!EXT_OK.test(p)) return false;
-  if (!areas.some(([, a]) => p.startsWith(a.prefix))) return false;
+  if (!areas.some(([, a]) => (a.exact ? p === a.prefix : p.startsWith(a.prefix)))) return false;
   return !deniedPath(p, deny);
 }
 
@@ -306,7 +319,7 @@ export function searchVault({ v, business, query, area = null, limit = 8, run = 
     items.push(item);
   }
   return {
-    query: terms.join(' '), areas: areas.map(([id]) => id), total_files_matched: ranked.length, items,
+    query: terms.join(' '), areas: [...new Set(areas.map(([id]) => id))], total_files_matched: ranked.length, items,
     truncated: items.length < Math.min(ranked.length, lim), ...(partial || timedOut ? { body_search: 'partial' } : {}), freshness: fresh,
     next: 'To read a document, submit vault.read with {"path":"<path from items>"} (optionally "heading" or "from_line").',
   };
@@ -415,5 +428,5 @@ export function recentVault({ v, business, area = null, days = 7, limit = 15, ru
     if (total > 11_000 || items.length >= lim) break;
     items.push(item);
   }
-  return { days: Math.min(Math.max(1, days), 60), areas: areas.map(([id]) => id), items, ...(withheld ? { withheld } : {}), freshness: fresh };
+  return { days: Math.min(Math.max(1, days), 60), areas: [...new Set(areas.map(([id]) => id))], items, ...(withheld ? { withheld } : {}), freshness: fresh };
 }

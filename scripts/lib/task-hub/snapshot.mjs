@@ -18,6 +18,8 @@ import { freshness as vaultFreshness } from '../vault/reader.mjs';
 import { approvalNotice } from './approval-card.mjs';
 import { MAX_BODY_BYTES } from './wire.mjs';
 import { inboxView } from '../inbox/dropbox-inbox.mjs';
+import { backupsView } from '../t7/backup-view.mjs';
+import { writersView } from './writer-ledger.mjs';
 
 export const SNAPSHOT_REF_PREFIX = 'snapshot.';
 export const snapshotRef = (business) => `${SNAPSHOT_REF_PREFIX}${business}`;
@@ -125,6 +127,8 @@ function fit(body) {
   if (ok()) return JSON.stringify(body);
   if (body.capabilities) for (const c of body.capabilities) delete c.usage; // 呼び方の文は result.hint でも返る
   if (ok()) return JSON.stringify(body);
+  if (body.writers) for (const x of body.writers.active) { delete x.scope; delete x.scope_more; delete x.progress; delete x.since; delete x.pc; } // 誰が・どの作業か・古いか・重なりだけ残す（範囲は task.status の view writers で読める）
+  if (ok()) return JSON.stringify(body);
   if (body.tasks) for (const k of Object.keys(body.tasks)) if (Array.isArray(body.tasks[k]?.items)) for (const it of body.tasks[k].items) delete it.approval; // 確認カードは usage の次に落とす（get_task_status で読める）
   if (ok()) return JSON.stringify(body);
   if (body.tasks) for (const k of Object.keys(body.tasks)) if (Array.isArray(body.tasks[k]?.items)) { body.tasks[k].items = body.tasks[k].items.slice(0, 3); body.tasks[k].items_truncated = true; }
@@ -136,6 +140,8 @@ function fit(body) {
   body.progress_omitted = true; // 何を落としたかを分かるように（監査 2026-12-04）
   if (ok()) return JSON.stringify(body);
   delete body.tasks;
+  if (ok()) return JSON.stringify(body);
+  for (const k of ['capabilities', 'writers', 'backups', 'vault', 'inbox', 'runtime']) { delete body[k]; if (ok()) break; } // 最後まで落とせば必ず収まる
   return JSON.stringify(body);
 }
 
@@ -203,6 +209,8 @@ export async function buildSnapshots({ store, config, policy, now = Date.now(), 
         for (const [view, limit] of [['recent', 10], ['awaiting_approval', 10], ['failed', 5], ['hermes', 5]]) {
           try { body.tasks[view] = runHandler('task.status', { ...ctx, params: { view, limit } }); } catch { body.tasks[view] = { available: false }; }
         }
+        // Vault の書き込みの担当（2026-12-23）：記録できる業務（note.record が許された所）だけ
+        if (policy.reach({ source, business, intent: 'note.record' }).class === 'ai_check') { try { const w = writersView(store.listTasks({ business }).filter((t) => t.source === source), now, { limit: 5, maxBytes: 2500 }); body.writers = { total: w.total, active: w.active, ...(w.truncated ? { truncated: true } : {}) }; } catch { /* 無くても写しは返す */ } }
         // 承認待ちの一覧にも確認カード（2026-12-18）：先頭の 3 件・合計 5000 byte までに入る物だけ（本文の上限に収める。それでも収まらなければ fit() が capabilities の usage の次にカードを全部落とす）。get_task_status の result.approval と同じ文
         let cardBytes = 0;
         for (const it of (body.tasks.awaiting_approval?.items ?? []).slice(0, 3)) {
@@ -216,6 +224,7 @@ export async function buildSnapshots({ store, config, policy, now = Date.now(), 
       if (!body.runtime && !body.tasks) continue; // 読める物が無い依頼元・business は置かない
       // Dropbox の Mac mini受付（2026-12-21）：status.query の詳細に無い業務（e-step）にも、その業務の受付の分を
       if (!body.runtime?.inbox) { const v = inboxView(config, business, now); if (v) body.inbox = v; }
+      if (!body.runtime?.backups) { const v = backupsView(config, now); if (v) body.backups = v; } // 控え 2 つの結果（2026-12-23）
       // 出せる intent と、Mac での扱い（2026-12-07）：auto＝次の回（最大約 5 分）に無人で実行・human_required＝Mac で Human の承認の後。
       // 「全部が提案だけ」と Duet が思い込まない（VPS の説明文は承認の要る物の話）。台帳と config だけで決まる class（policy.reach）
       body.capabilities = capabilitiesFor(policy, source, business);

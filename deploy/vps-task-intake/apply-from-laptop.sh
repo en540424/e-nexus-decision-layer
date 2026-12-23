@@ -56,4 +56,4 @@ n="$("${SSH[@]}" "$target" 'ls -A "$HOME/.e-nexus-handoff" 2>/dev/null | wc -l' 
 if [ "${n:-0}" != 0 ]; then
   echo "NG VPS の ~/.e-nexus-handoff に file がある（新しい鍵が作られた）。消さずに、Mac の connect-from-mac.sh で Keychain へ入れる（Claude Code に伝える）" >&2; exit 1
 fi
-echo "RESULT OK（このあと claude.ai の設定でコネクタ「E-nexus MCP」を再接続し、approve_task・reject_task を「承認が必要（Needs approval）」にする。「常に許可」にはしない＝AI が自分で承認できてしまう）"
+echo "RESULT OK（このあと claude.ai の設定でコネクタ「E-nexus MCP」を再接続し、approve_task・reject_task が「常に確認」のままか見る。「常に許可」にはしない＝AI が自分で承認できてしまう。「承認が必要」だと自動モードで確認が出ない）"

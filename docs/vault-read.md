@@ -21,6 +21,10 @@
 2026-12-07 に有効にした area（business `e-nexus`）：プロジェクト（`01_Projects/`）・開発ログ（`02_Development-Logs/`）・note の記事（`04_Note/`）・AI 基盤の正本／台帳／Kit（`AI-Workflow-System/`）・E-STEP の見積／単価（`E-STEP/`・`e-step` にも）。
 入れていない：Inbox・Outputs・Web-Clips・System・経営方針（`05_Business/`）・作業ログの旧い置き場。足すかは Human（台帳 `vault-read-scope`）。
 
+**Vault 直下の決まりのファイル（2026-12-23）**：config の `vault.root_files`（`files`・`businesses`）で、直下の `CLAUDE.md`・`README.md`・`AGENTS.md` だけを読める（area は `root`）。
+この 3 つより増やすことは config ではできない（`ROOT_FILES`）。3 つとも読んで、鍵・個人情報が無いことを確かめた。CLAUDE.md の PC の path のユーザー名は伏せ字にする。
+直下の他の物（整理の記録・道具・設定）は読ませない。決まりではない業務の中身の領域を足すかは Human が決める。
+
 ## 3. intent
 
 | intent | params | 返す物 |

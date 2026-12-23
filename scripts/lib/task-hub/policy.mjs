@@ -113,6 +113,8 @@ export function validateConfig(c) {
   // Dropbox の受付（2026-12-21・docs/t7-inbox.md）：{ state: "<絶対 path>" }＝状況を status.query・写しに出す。T7 のメモ：{ enabled: boolean }
   if (c.inbox !== undefined && !(c.inbox && typeof c.inbox === 'object' && !Array.isArray(c.inbox) && typeof c.inbox.state === 'string' && c.inbox.state.startsWith('/') && Object.keys(c.inbox).length === 1)) bad('inbox');
   if (c.t7_memo !== undefined && !(c.t7_memo && typeof c.t7_memo === 'object' && !Array.isArray(c.t7_memo) && typeof c.t7_memo.enabled === 'boolean' && Object.keys(c.t7_memo).length === 1)) bad('t7_memo');
+  // 控え 2 つの状況を出す元（2026-12-23・docs/offsite-backup.md）：{ state: "<mac-runtime-state の絶対 path>" }
+  if (c.backups !== undefined && !(c.backups && typeof c.backups === 'object' && !Array.isArray(c.backups) && typeof c.backups.state === 'string' && c.backups.state.startsWith('/') && Object.keys(c.backups).length === 1)) bad('backups');
   if (c.business_backup_dir !== undefined && (typeof c.business_backup_dir !== 'string' || !c.business_backup_dir.startsWith('/'))) bad('business_backup_dir');
   return c;
 }

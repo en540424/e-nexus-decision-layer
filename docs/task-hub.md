@@ -60,7 +60,7 @@ task → [承認待ち] →(Human が端末で承認)→ queued → run → succ
 | `mail.digest.ingest` | auto | Grok が作った要約を business の記録に残す（id で重複除去）。メールの操作はしない |
 | `calendar.digest.ingest` | auto | 同上＋重なり・重複の疑い（同題名＋同開始、または 90% 以上重なり題名が似ている）を検出 |
 | `report.morning` | auto | その business 自身の記録から決まった文面（3000 字まで）。2026-11-13：今日・明日の予定と同じ `case_ref` のメモ（`■ 予定に関係するメモ`）・Mac の稼働状況（水準と件数だけ）・Hermes の業務の件数を足す。**記録（`records/<business>/`）と `report.morning` の範囲は business 単位で、依頼元（source）単位ではない**：同じ business に複数の source が書けば 1 つの記録に混ざり、`承認待ちのタスク N 件` もその business の全 source の承認待ちを数える。予定の照合は最大 500 件・50,000 組まで（超えたら「一部だけ照合」と出す）。3000 件の保存でも 1 秒未満 |
-| `note.record` | ai_check | 短いメモ（500 字）を business のメモに追記。`case_ref`（任意・予定の case_ref と同じ値）で朝のまとめが予定と結ぶ |
+| `note.record` | ai_check | **`kind: "writer"`（2026-12-23）＝Vault の書き込みの担当の記録（`docs/writer-ledger.md`・メモには入れない・読むのは `task.status` の `view: "writers"`）**。短いメモ（500 字）を business のメモに追記。`case_ref`（任意・予定の case_ref と同じ値）で朝のまとめが予定と結ぶ |
 
 走らない：`hermes.task`（承認が要る。`kind: "ops_review"`〈2026-11-18〉は渡す時に Task Hub の状況を添える＝`docs/hermes-work.md` §12-2。**休眠**：`hermes_inbox` に設定されたフォルダが既に在る時だけ 1 file 書く。作らない。無ければ `hermes_inbox_not_connected` で終わり再試行しない）。台帳にだけ在り handler が無いもの：`freeform.request`・`mail.reply.draft`・`mail.send`・`mail.label`・`mail.move`・`mail.mark-read`・`mail.delete`・`calendar.event.create|update|delete`・`docomo.rule.propose`・`dropbox.read`・`github.read`。これらは追跡のために受けるだけで、承認しても `blocked/no_handler`。
 
