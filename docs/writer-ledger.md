@@ -2,12 +2,14 @@
 
 2026-12-18 の Human 決定：担当の台帳は Task Hub に寄せる。PC ごとに鍵は分けない（ノートPC・会社PC・Mac mini の Claude Code と Duet が同じ E-nexus MCP の鍵）。Product Hub は進み具合の画面のまま。
 
+**使う時（Vault の CLAUDE.md・2026-12-19 決定）**：共有の正本（CLAUDE.md・台帳の同じ行など）を直す時に担当を 1 つに決める。自分の開発ログ・自分の案件の行だけを書く時は要らない。
+
 ## 1. 使い方（どの PC の Claude Code からも同じ。business は `e-nexus`）
 
 | すること | 呼び方 |
 |---|---|
 | 読む | `task.status` `{"view":"writers"}` |
-| 担当する | `note.record` `{"kind":"writer","action":"start","work":"ma-29-log","pc":"laptop","scope":["02_Development-Logs/2026-12/"],"text":"開発ログを書く"}` |
+| 担当する | `note.record` `{"kind":"writer","action":"start","work":"claude-md-git","pc":"laptop","scope":["CLAUDE.md"],"text":"Git 運用の節を直す"}` |
 | 進み具合 | 同じ `work`・`pc` で `"action":"progress"`（`scope` は変わった時だけ） |
 | 外す | 同じ `work`・`pc` で `"action":"release"` |
 
@@ -35,7 +37,7 @@
 
 ## 4. Vault の側で直す文（Vault を書ける PC の作業・Mac からは書かない）
 
-1. CLAUDE.md「書き込みの担当」：読む所を `task.status` の `view: "writers"`、記録を `note.record` の `kind: "writer"`（§1 の表）にする。「note.record の本文は読み返せない」「改修までの間は note.record に `vault-writer-…` の名前で記録」の文を外す
+1. CLAUDE.md「共通AI運用とVaultの書き込み担当」の「既存Task Hubの受付で担当と変更範囲を記録・照合し」と、そこから指している `Claude-Code_Codex_双方向移管_正本` §3・§4-3：読む所を `task.status` の `view: "writers"`、記録を `note.record` の `kind: "writer"`（§1 の表）にする。「note.record の本文は読み返せない」「改修までの間は note.record に `vault-writer-…` の名前で記録」の文を外す
 2. 順番に「担当を記録した後、もう一度読む」を足す
 3. 6 時間で「古い」と出ること、他の PC の担当はえんさんが頼んだ時だけ外すことを足す
 4. AGENTS.md・README.md に同じ手順の写しがあれば、CLAUDE.md を指す 1 行にする
