@@ -1,0 +1,1070 @@
+#!/usr/bin/python3 -I
+# -*- coding: utf-8 -*-
+"""決まった直し（docs/repair.md §6・§12）の VPS 側。root 所有の 1 本。gate が sudo で呼ぶ。
+
+  status | logs | failures | guard | plan <n8n.restart|n8n.recreate>
+  run <action> <指紋 40 hex> <plan 40 hex> [was=down|up]
+  job <plan 40 hex>
+  _job <plan> / _recover <plan>   … run が作る一時の unit の中だけ（gate の一覧に無い＝ssh からは呼べない）
+  _recover                        … 起動の時の e-nexus-fix-recover.service だけ
+
+n8n を起こし直すのは「この道具の終わっていない仕事の記録が、自分で止めたと言っている」時だけ（人がわざと止めた n8n は起こさない）。
+途中で切れた仕事は、ExecStopPost・起動の時の unit・次の status／plan／run／job のどれかが片付ける。
+止めた n8n を起こせなかった仕事（start_failed など）は retry の印を付けて終え、起動の時と後の確認で RETRY_MAX 回・24 時間まで起こし直す。
+n8n が待つ address がこの箱に無い間は、止める前に断る（bind_address_missing）＝止めたら起こせない。
+
+返事は JSON 1 行（64 KiB まで）。設定は CONFIG の 1 か所（root だけが書ける）。環境変数は読まない（呼び手が差し替えられない）。
+python の理由：n8n の記録（SQLite）を読み、手の保守と同じ flock の lock を使う（node には flock が無い）。
+
+was=：plan を作った時の n8n の状態。down で作った plan を、直っている時に実行しない（already_ok）。VPS は plan を覚えていないので呼び手が渡す。
+"""
+import datetime
+import fcntl
+import hashlib
+import ipaddress
+import json
+import os
+import re
+import shutil
+import signal
+import sqlite3
+import stat
+import subprocess
+import sys
+import time
+import urllib.parse
+
+CONFIG = '/etc/e-nexus/fix.json'
+
+ACTIONS = ('n8n.restart', 'n8n.recreate')
+HEX40 = re.compile(r'[0-9a-f]{40}\Z')
+MAX_REPLY = 64 * 1024
+PER_HOUR, PER_DAY = 4, 10
+KEEP_BACKUPS = 5
+RETRY_MAX, RETRY_HOURS = 5, 24
+BACKUP_NAME = re.compile(r'\d{8}T\d{6}Z-[0-9a-f]{8}\Z')
+
+DEFAULTS = {
+    'container': 'n8n-compose-n8n-1',
+    'bind': '',
+    'port': 5678,
+    'container_port': 5678,
+    'watched': ['en-product-hub', 'audio-processor', 'cloudflared', 'tailscaled', 'docker', 'e-nexus-task-intake', 'e-nexus-heartbeat', 'n8n-loopback-proxy'],
+    'paths': {
+        'state': '/var/lib/e-nexus-fix',
+        'maint': '/var/lib/e-nexus-maint',
+        'meminfo': '/proc/meminfo',
+        'guard_dropin': '/etc/systemd/system/docker.service.d/10-wait-tailscale-ip.conf',
+        'guard_script': '/usr/local/sbin/wait-tailscale-ip',
+    },
+    'bin': {'ip': 'ip', 'du': '/usr/bin/du', 'docker': '/usr/bin/docker', 'systemctl': '/usr/bin/systemctl', 'systemd_run': '/usr/bin/systemd-run', 'curl': '/usr/bin/curl', 'journalctl': '/usr/bin/journalctl'},
+    'wait': {'tries': 60, 'nap': 2, 'settle': 12, 'run': 40, 'lock': 30, 'grace': 10, 'recheck': 5, 'stop_window': 65, 'retry_gap': 60},
+}
+C = None  # 読んだ設定
+
+
+class Fail(Exception):
+    def __init__(self, code, reason=None, lines=None):
+        super().__init__(code)
+        self.code, self.reason, self.lines = code, reason, lines or []
+
+
+def load_config():
+    with open(CONFIG, encoding='utf-8') as f:
+        raw = json.load(f)
+    c = {k: (dict(v, **raw.get(k, {})) if isinstance(v, dict) else raw.get(k, v)) for k, v in DEFAULTS.items()}
+    if not re.match(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z', c['container']):
+        raise ValueError('container')
+    ipaddress.IPv4Address(c['bind'])
+    for k in ('port', 'container_port'):
+        if not (isinstance(c[k], int) and 0 < c[k] < 65536):
+            raise ValueError(k)
+    if not all(isinstance(s, str) and re.match(r'[A-Za-z0-9@_.:-]{1,128}\Z', s) for s in c['watched']):
+        raise ValueError('watched')
+    return c
+
+
+def now_iso():
+    return datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+# ── 外の命令 ─────────────────────────────────────────────
+def sh(name, *args, timeout=30, cwd=None, merge=False):
+    """(終了コード, 出力)。無い・時間切れも例外にしない"""
+    env = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'HOME': '/root', 'LC_ALL': 'C.UTF-8'}
+    try:
+        r = subprocess.run([C['bin'][name], *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT if merge else subprocess.DEVNULL, timeout=timeout, cwd=cwd, env=env)
+    except (OSError, subprocess.TimeoutExpired):
+        return 127, ''
+    return r.returncode, r.stdout.decode('utf-8', 'replace')
+
+
+def inspect():
+    """container の inspect（無ければ None）"""
+    rc, out = sh('docker', 'inspect', C['container'])
+    if rc != 0:
+        return None
+    try:
+        return json.loads(out)[0]
+    except (ValueError, IndexError, TypeError):
+        return None
+
+
+def data_mount(info):
+    """n8n のデータの mount。行き先が .n8n の物・無ければ volume が 1 つだけの時のそれ"""
+    mounts = info.get('Mounts') or []
+    named = [m for m in mounts if str(m.get('Destination', '')).rstrip('/').endswith('/.n8n')]
+    if not named:
+        named = [m for m in mounts if m.get('Type') == 'volume']
+    return named[0] if len(named) == 1 else None
+
+
+def compose_of(info):
+    labels = (info.get('Config') or {}).get('Labels') or {}
+    d = labels.get('com.docker.compose.project.working_dir') or ''
+    files = [f for f in (labels.get('com.docker.compose.project.config_files') or '').split(',') if f]
+    if not files and d:
+        files = [os.path.join(d, 'compose.yaml')]
+    return d, files, labels.get('com.docker.compose.service') or '', labels.get('com.docker.compose.project') or ''
+
+
+def fingerprint(info):
+    """「何を直すか」だけ：compose の file の hash・image の id・container の名前・データの volume。起動の時刻や回数は入れない"""
+    _, files, _, _ = compose_of(info)
+    mount = data_mount(info)
+    if not files or mount is None:
+        return None
+    hashes = []
+    for f in files:
+        try:
+            with open(f, 'rb') as h:
+                hashes.append(hashlib.sha256(h.read()).hexdigest())
+        except OSError:
+            return None
+    identity = ['e-nexus-fix-v1', ','.join(hashes), str(info.get('Image', '')), str(info.get('Name', '')).lstrip('/'), str(mount.get('Name') or mount.get('Source') or '')]
+    return hashlib.sha256('\n'.join(identity).encode('utf-8')).hexdigest()[:40]
+
+
+def http_code(url):
+    rc, out = sh('curl', '-s', '-o', '/dev/null', '-m', '5', '-w', '%{http_code}', url, timeout=10)
+    out = out.strip()
+    return int(out) if re.match(r'\d{3}\Z', out) else 0
+
+
+def reach_host():
+    return http_code('http://%s:%d/healthz/readiness' % (C['bind'], C['port']))
+
+
+def reach_inside():
+    js = 'fetch("http://127.0.0.1:%d/healthz/readiness",{signal:AbortSignal.timeout(8000)}).then(r=>console.log(r.status),()=>console.log(0))' % C['container_port']
+    rc, out = sh('docker', 'exec', C['container'], 'node', '-e', js, timeout=15)
+    last = out.strip().splitlines()[-1:] or ['']
+    return int(last[0]) if re.match(r'\d{1,3}\Z', last[0]) else 0
+
+
+def bind_present():
+    """n8n が口を出す address がこの箱に付いているか。調べられない時も「無い」（止める前の確かめなので閉じる側）。
+    ip_nonlocal_bind があると socket の bind では分からないので、付いている address の一覧を見る"""
+    rc, out = sh('ip', '-4', '-o', 'addr', 'show', timeout=10)
+    return rc == 0 and re.search(r'\sinet %s/' % re.escape(C['bind']), out) is not None
+
+
+def is_bound(info):
+    net = info.get('NetworkSettings') or {}
+    published = any(b.get('HostIp') == C['bind'] and str(b.get('HostPort')) == str(C['port']) for bs in (net.get('Ports') or {}).values() for b in (bs or []))
+    has_ip = any((n or {}).get('IPAddress') for n in (net.get('Networks') or {}).values())
+    return published and has_ip
+
+
+OUTSIDE_JS = '''const T={openai:"https://api.openai.com/v1/models",discord:"https://discord.com/api/v10/gateway",twilio:"https://api.twilio.com/2010-04-01.json"};
+(async()=>{const o={};for(const [n,u] of Object.entries(T)){try{o[n]=(await fetch(u,{signal:AbortSignal.timeout(8000)})).status}catch(e){o[n]=0}}console.log(JSON.stringify(o))})()'''
+
+
+def outside(running):
+    """箱の中から外へ（鍵は使わない。401 でも「届いた」）。0 は届かない・null は調べられない"""
+    empty = {'openai': None, 'discord': None, 'twilio': None}
+    if not running:
+        return empty
+    rc, out = sh('docker', 'exec', C['container'], 'node', '-e', OUTSIDE_JS, timeout=40)
+    try:
+        j = json.loads(out.strip().splitlines()[-1])
+        return {k: (j[k] if isinstance(j.get(k), int) else None) for k in empty}
+    except (ValueError, IndexError, KeyError, AttributeError):
+        return empty
+
+
+def guard_state():
+    return os.path.isfile(C['paths']['guard_dropin']) and os.path.isfile(C['paths']['guard_script'])
+
+
+def mem_free_mb():
+    try:
+        with open(C['paths']['meminfo'], encoding='ascii') as f:
+            return int(re.search(r'^MemAvailable:\s+(\d+)', f.read(), re.M).group(1)) // 1024
+    except (OSError, AttributeError):
+        return None
+
+
+def disk_free_gb():
+    p = C['paths']['maint']
+    while not os.path.isdir(p) and p != os.path.dirname(p):
+        p = os.path.dirname(p)
+    s = os.statvfs(p)
+    return round(s.f_bavail * s.f_frsize / 1e9, 1)
+
+
+def data_mb(info):
+    """控えを取るデータの大きさ（MB・切り上げ）。分からなければ None。カードに「届かない時間」を書くため"""
+    src = str((data_mount(info) or {}).get('Source') or '') if info else ''
+    if not os.path.isdir(src):
+        return None
+    rc, out = sh('du', '-sk', src, timeout=10)
+    m = re.match(r'(\d+)\s', out)
+    return (int(m.group(1)) + 1023) // 1024 if rc == 0 and m else None
+
+
+def status_data(with_outside=True):
+    info = inspect()
+    state = (info or {}).get('State') or {}
+    running = state.get('Status') == 'running'
+    host = reach_host()
+    inside = reach_inside() if running else 0
+    bound = bool(info) and is_bound(info)
+    if info is None:
+        verdict = 'missing'
+    elif running and host == 200:
+        verdict = 'healthy'
+    elif inside == 200:
+        verdict = 'blocked' if bound else 'unbound'
+    else:
+        verdict = 'notready'
+    started = state.get('StartedAt')
+    return {
+        'verdict': verdict,
+        'container': {'status': state.get('Status') or 'missing', 'started_at': started if started and not started.startswith('0001') else None, 'restarts': (info or {}).get('RestartCount', 0), 'exit_code': state.get('ExitCode'), 'oom': bool(state.get('OOMKilled'))},
+        'reach': {'inside': inside, 'host': host},
+        'bound': bound,
+        'outside': outside(running) if with_outside else {'openai': None, 'discord': None, 'twilio': None},
+        'guard': guard_state(),
+        'mem_free_mb': mem_free_mb(),
+        'disk_free_gb': disk_free_gb(),
+        'data_mb': data_mb(info),
+        'bind_present': bind_present(),
+    }
+
+
+# ── 伏せ字 ───────────────────────────────────────────────
+ISO_TIME = re.compile(r'\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?')
+MASKS = [
+    (re.compile(r'\b(bearer|basic)\s+\S+', re.I), r'\1 <hidden>'),
+    (re.compile(r'((?:token|api[_-]?key|key|secret|password|passwd|pass|pwd|authorization|cookie|signature)["\']?\s*[:=]\s*["\']?)(?!<)[^\s"\',;&}]+', re.I), r'\1<hidden>'),
+    (re.compile(r'\bsk-[\w*.\-]+'), '<key>'),
+    (re.compile(r'\beyJ[\w-]+\.[\w-]+\.[\w-]*'), '<key>'),
+    (re.compile(r'\b[a-z][a-z0-9+.-]*://[^\s"\'<>]+', re.I), '<url>'),
+    (re.compile(r'[\w.+-]+@[\w-]+(\.[\w-]+)+'), '<mail>'),
+    (re.compile(r'\b(?:\d{1,3}\.){3}\d{1,3}\b'), '<ip>'),
+    (re.compile(r'(?<![\w:])(?=[0-9a-f:]*::|(?:[0-9a-f]{1,4}:){4})[0-9a-f:]{3,45}(?![\w:])', re.I), '<ip>'),
+    (re.compile(r'\b(?:[a-z0-9-]+\.)+(?:ts\.net|com|net|org|io|jp|dev|app|ai|co|cloud|me|info|xyz|internal|local)\b', re.I), '<host>'),
+    (re.compile(r'\b(org|proj|req|user)[-_][A-Za-z0-9_-]{6,}'), r'<\1>'),
+    (re.compile(r'(?<![\w+/=-])(?=[\w+/=-]*\d)[\w+/=-]{24,}'), '<long>'),
+    (re.compile(r'(?<![A-Za-z0-9_])[A-Za-z0-9_]{28,}'), '<long>'),
+    (re.compile(r'\+?\(?\d(?:[\s().-]{0,2}\d){5,}'), '<num>'),
+]
+
+
+def mask(s, limit=300, outside_text=True):
+    """外に返す文の伏せ字。outside_text：外のサービスやログの文（日本語などは、電話の内容かもしれないので丸ごと伏せる）"""
+    s = re.sub(r'\x1b\[[0-9;]*[A-Za-z]', '', str(s)[:4000])
+    s = re.sub(r'[\x00-\x1f\x7f]+', ' ', s)
+    times = []
+
+    def keep(m):  # 時刻は数字の伏せ字に掛けない
+        times.append(m.group(0))
+        return '\x02%d\x02' % (len(times) - 1)
+
+    s = ISO_TIME.sub(keep, s)
+    for rx, to in MASKS:
+        s = rx.sub(to, s)
+    if outside_text:
+        s = re.sub(r'[^\x00-\x7f]+', '<text>', s)
+    s = re.sub('\x02(\\d+)\x02', lambda m: times[int(m.group(1))], s)
+    return ' '.join(s.split())[:limit]
+
+
+# ログは「残してよい物だけ」を組み立て直す：時刻・重さ・n8n の決まった文の頭・決まった code。他は <text>（伏せ字の規則の漏れに頼らない）
+LOG_HEADS = (
+    'Initializing n8n process', 'n8n ready on', 'n8n Task Broker ready on', 'Version:', 'Editor is now accessible via:', 'Start Active Workflows',
+    'Activated workflow', 'Migrations in progress', 'Starting migration', 'Finished migration', 'Registered runner', 'Stopping n8n',
+    'Received shutdown signal', 'Waiting for', 'Last session crashed', 'Database connection timed out', 'There was a problem', 'Error: listen',
+    'Python 3 is missing', 'Failed to start Python task runner', 'There are deprecations', 'Permissions 0644 for n8n settings file',
+    'Error in handling webhook', 'Received request for unknown webhook', 'Unrecognized node type', 'Issue on initial workflow activation',
+    'connect', 'getaddrinfo',
+)
+LOG_CODES = re.compile(r'\b(?:ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EADDRINUSE|EADDRNOTAVAIL|EACCES|EPERM|ENOSPC|ENOMEM|ENETUNREACH|EHOSTUNREACH|EPIPE|ENOENT|EROFS|EIO'
+                       r'|ERR_[A-Z_]{2,40}|SQLITE_[A-Z_]{2,40}|NodeApiError|NodeOperationError|WorkflowOperationError|QueryFailedError|TypeError|ReferenceError|SyntaxError|RangeError'
+                       r'|(?:HTTP|status|code)[ :=]{1,3}[1-5]\d\d)\b')
+LOG_LEAD = re.compile(r'\s*(?:(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?|\d{2}:\d{2}:\d{2}(?:\.\d+)?)|((?-i:error|warn|info|debug|verbose))(?=\s*\||\s{2,}|\])|[|\[\]-])', re.I)
+
+
+def log_line(raw):
+    s = re.sub(r'\x1b\[[0-9;]*[A-Za-z]|[\x00-\x1f\x7f]', ' ', raw[:2000]).strip()
+    out = []
+    while True:
+        m = LOG_LEAD.match(s)
+        if not m:
+            break
+        if m.group(1) or m.group(2):
+            out.append(m.group(1) or m.group(2).lower())
+        s = s[m.end():]
+    s = s.strip()
+    head = next((h for h in LOG_HEADS if s.startswith(h) and not s[len(h):len(h) + 1].isalnum()), None)
+    if head:
+        out.append(head)
+        s = s[len(head):].strip()
+    if head == 'Version:':
+        v = re.match(r'\d{1,3}\.\d{1,3}\.\d{1,3}\b', s)
+        if v:
+            out.append(v.group(0))
+            s = s[v.end():].strip()
+    codes = LOG_CODES.findall(s)[:5]
+    out += codes
+    rest = s
+    for c in codes:
+        rest = rest.replace(c, '', 1)
+    if rest.strip(' :.,-()'):
+        out.append('<text>')
+    return ' '.join(out)
+
+
+# ── 読むだけの verb ──────────────────────────────────────
+def verb_status():
+    settle_all()
+    return dict({'ok': True}, **status_data())
+
+
+def verb_logs():
+    info = inspect()
+    if info is None:
+        return {'ok': False, 'code': 'missing'}
+    since = (info.get('State') or {}).get('StartedAt') or '1h'
+    rc, out = sh('docker', 'logs', '--since', since, '--tail', '60', C['container'], merge=True)
+    if rc != 0:
+        return {'ok': False, 'code': 'failed'}
+    return {'ok': True, 'lines': [log_line(x) for x in out.splitlines()[-60:] if x.strip()]}
+
+
+def verb_guard():
+    rc, after = sh('systemctl', 'show', 'docker', '-p', 'After', '--value')
+    return {'ok': True, 'guard': guard_state(), 'script': os.path.isfile(C['paths']['guard_script']), 'dropin': os.path.isfile(C['paths']['guard_dropin']), 'after_tailscaled': 'tailscaled.service' in after.split()}
+
+
+def unflatten(text):
+    """n8n の記録の形（flatted）：配列の中の文字列の値は、同じ配列の番号を指す"""
+    a = json.loads(text)
+    if not isinstance(a, list):
+        return a
+    memo = {}
+
+    def at(i):
+        if i in memo:
+            return memo[i]
+        v = a[i]
+        if isinstance(v, dict):
+            o = memo[i] = {}
+            for k, x in v.items():
+                o[k] = at(int(x)) if isinstance(x, str) else x
+            return o
+        if isinstance(v, list):
+            o = memo[i] = []
+            for x in v:
+                o.append(at(int(x)) if isinstance(x, str) else x)
+            return o
+        memo[i] = v
+        return v
+    return at(0)
+
+
+TEXT_KEYS = ('message', 'description', 'errorMessage', 'messages')
+CODE_KEYS = ('httpCode', 'statusCode', 'status', 'code')
+WALK_KEYS = ('error', 'cause', 'context', 'response', 'body', 'reason', 'errorResponse')  # request・config・headers・data は開かない（鍵や中身が入りうる）
+
+
+def collect(v, texts, codes, depth=0):
+    if depth > 7 or v is None:
+        return
+    if isinstance(v, str):
+        t = v.strip()
+        m = re.search(r'\{.*\}', t, re.S)
+        if m:
+            try:
+                collect(json.loads(m.group(0)), texts, codes, depth + 1)
+                t = t[:m.start()].strip(' -:')
+            except ValueError:
+                t = t[:m.start()].strip(' -:')  # 読めない塊は捨てる（中に何が入っているか分からない）
+        if t:
+            texts.append(t)
+        return
+    if isinstance(v, list):
+        for x in v[:5]:
+            collect(x, texts, codes, depth + 1)
+        return
+    if not isinstance(v, dict):
+        return
+    for k, x in v.items():
+        if k in CODE_KEYS and isinstance(x, (str, int)) and not isinstance(x, bool):
+            codes.append(x)
+        elif k in TEXT_KEYS and isinstance(x, str):
+            collect(x, texts, codes, depth + 1)
+        elif k == 'messages' and isinstance(x, list):
+            for y in x[:5]:
+                if isinstance(y, str):
+                    collect(y, texts, codes, depth + 1)
+        elif k in WALK_KEYS:
+            collect(x, texts, codes, depth + 1)
+
+
+def safe_code(codes):
+    for c in codes:
+        s = str(c)
+        if re.match(r'[1-5]\d\d\Z', s):
+            return s
+    for c in codes:
+        s = str(c)
+        if re.match(r'[A-Za-z][A-Za-z_]{1,39}\Z', s):
+            return s
+    return None
+
+
+def message_of(texts):
+    seen = []
+    for t in texts:
+        # 引用された長い文は、送った中身の写しでありうる
+        m = mask(re.sub(r'(["\'`])(?:(?!\1).){30,}\1', '<quoted>', t.split('\n')[0]), 160)
+        if m and m not in seen:
+            seen.append(m)
+    return ' / '.join(seen)[:160]
+
+
+def failed_nodes(rd, workflow):
+    """(node 名, texts, codes) を返す。error の出口へ流した失敗（実行の状態は success）も拾う"""
+    settings = {n.get('name'): n.get('onError') for n in (workflow.get('nodes') or []) if isinstance(n, dict)}
+    out = []
+    for name, runs in (rd.get('runData') or {}).items():
+        for run in runs or []:
+            if not isinstance(run, dict):
+                continue
+            texts, codes, bad = [], [], False
+            if run.get('error'):
+                bad = True
+                collect(run['error'], texts, codes)
+            main = ((run.get('data') or {}).get('main')) or []
+            on_error = settings.get(name)
+            items = []
+            if on_error == 'continueErrorOutput' and len(main) > 1:
+                items = main[-1] or []
+                bad = bad or bool(items)
+            elif on_error == 'continueRegularOutput':
+                items = [i for i in (main[0] if main else []) or [] if isinstance(i, dict) and ((i.get('json') or {}).get('error') or i.get('error'))]
+                bad = bad or bool(items)
+            for item in items[:2]:
+                if isinstance(item, dict):
+                    collect((item.get('json') or {}).get('error'), texts, codes)
+                    collect(item.get('error'), texts, codes)
+            if bad:
+                out.append((name, texts, codes))
+    return out
+
+
+def verb_failures():
+    info = inspect()
+    mount = data_mount(info) if info else None
+    db = os.path.join(str((mount or {}).get('Source') or ''), 'database.sqlite')
+    if mount is None or not os.path.isfile(db):
+        return {'ok': False, 'code': 'no_data'}
+    con = sqlite3.connect('file:%s?mode=ro' % urllib.parse.quote(db), uri=True, timeout=10)
+    failures, skipped = [], 0
+    try:
+        con.execute('PRAGMA query_only=1')
+        rows = con.execute("select e.id, e.status, e.startedAt, w.name from execution_entity e join workflow_entity w on w.id = e.workflowId"
+                           " where e.startedAt >= datetime('now', '-24 hours') order by e.startedAt desc limit 100").fetchall()
+        for eid, status, started, wname in rows:
+            if len(failures) >= 20:
+                break
+            size = con.execute('select length(data) from execution_data where executionId = ?', (eid,)).fetchone()
+            found = []
+            if size and size[0] and size[0] <= 4 * 1024 * 1024:  # 2 GB の箱＝大きい記録は開かない
+                data, wdata = con.execute('select data, workflowData from execution_data where executionId = ?', (eid,)).fetchone()
+                try:
+                    rd = unflatten(data).get('resultData') or {}
+                    workflow = json.loads(wdata) if isinstance(wdata, str) else (wdata or {})
+                    found = failed_nodes(rd, workflow)
+                    if not found and status in ('error', 'crashed') and rd.get('error'):
+                        texts, codes = [], []
+                        collect(rd['error'], texts, codes)
+                        found = [(rd.get('lastNodeExecuted') or '', texts, codes)]
+                except (ValueError, AttributeError, TypeError, IndexError, KeyError, RecursionError):
+                    skipped += 1
+            elif size and size[0]:
+                skipped += 1
+            if not found and status in ('error', 'crashed'):
+                found = [('', [], [])]
+            for node, texts, codes in found:
+                if len(failures) >= 20:
+                    break
+                failures.append({'workflow': mask(wname, 80, outside_text=False), 'node': mask(node, 80, outside_text=False), 'status': str(status)[:20], 'code': safe_code(codes), 'at': str(started)[:19].replace(' ', 'T') + 'Z', 'message': message_of(texts), 'message_from': 'outside_service'})
+    finally:
+        con.close()
+    return {'ok': True, 'hours': 24, 'failures': failures, 'unread': skipped}
+
+
+def verb_plan(action):
+    settle_all()
+    st = status_data()
+    info = inspect()
+    fp = fingerprint(info) if info else None
+    if fp is None:
+        return {'ok': False, 'code': 'missing', 'status': st}
+    if not st['bind_present']:
+        return {'ok': False, 'code': 'bind_address_missing', 'status': st}
+    return {'ok': True, 'action': action, 'fingerprint': fp, 'status': st, 'data_mb': st['data_mb']}
+
+
+# ── 仕事の記録 ───────────────────────────────────────────
+def jobs_dir():
+    d = os.path.join(C['paths']['state'], 'jobs')
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    return d
+
+
+def job_path(plan):
+    return os.path.join(jobs_dir(), plan + '.json')
+
+
+def read_job(plan):
+    try:
+        with open(job_path(plan), encoding='utf-8') as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def write_job(j):
+    tmp = job_path(j['plan']) + '.tmp.%d' % os.getpid()
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w', encoding='utf-8') as f:
+        json.dump(j, f, ensure_ascii=False)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, job_path(j['plan']))
+
+
+def all_jobs():
+    out = []
+    for n in os.listdir(jobs_dir()):
+        if n.endswith('.json') and HEX40.match(n[:-5]):
+            j = read_job(n[:-5])
+            if j:
+                out.append(j)
+    return out
+
+
+def unit_name(plan):
+    return 'e-nexus-fix-job-%s.service' % plan[:16]
+
+
+def unit_alive(plan):
+    rc, out = sh('systemctl', 'is-active', unit_name(plan))
+    # 「動いていない」と言えるのは systemctl がそう答えた時だけ。失敗・読めない返事は分からない＝動いている扱い（生きている仕事を失敗と言わない）
+    return out.strip() not in ('inactive', 'failed')
+
+
+def shutting_down():
+    return sh('systemctl', 'is-system-running')[1].strip() == 'stopping'
+
+
+def cannot_recover_now():
+    """停止の途中・docker が返事をしない時は何も分からない。記録を終わらせずに、次の起動か次の確認に回す"""
+    return shutting_down() or sh('docker', 'version', '-f', '{{.Server.Version}}')[0] != 0
+
+
+def unfinished(j):
+    return j['state'] in ('queued', 'running')
+
+
+def as_seen(j, line):
+    """まだ片付けられない物を、記録は書き換えずに「中断」と伝える"""
+    return dict(j, state='failed', code='failed', reason='interrupted', lines=j['lines'] + [line])
+
+
+def recover(j):
+    """途中で切れた仕事を片付ける（lock を持って呼ぶ）。起こし直すのは、記録が「自分で止めた」と言う時だけ"""
+    if j.get('stopped') and cannot_recover_now():
+        return as_seen(j, '仕事が途中で止まりました。今は起こし直せないので、次の起動か次の確認で起こします')
+    lines = ['仕事が途中で止まりました（止まった所：%s）' % j.get('step', '?')]
+    if j.get('stopped'):
+        lines.append(BACK_LINES[bring_back(j)])
+    else:
+        lines.append('n8n の状態を確かめてください')
+    finish_failed(j, 'failed', 'interrupted', lines)
+    return j
+
+
+def wants_retry(j, boot=False):
+    """終わった仕事のうち、止めたままの n8n をまだ起こし直すもの。起動の時は間隔を見ない"""
+    return bool(j.get('retry')) and j.get('tries', 0) < RETRY_MAX and time.time() - j['ts'] < RETRY_HOURS * 3600 \
+        and (boot or time.time() - j.get('tried_at', 0) >= C['wait']['retry_gap'])
+
+
+def retry_start(j):
+    """lock を持って呼ぶ。動いていれば印を外すだけ。docker が使えない・address が無い間は回数を使わずに待つ"""
+    if cannot_recover_now():
+        return j
+    if is_running() and stays_running(C['wait']['recheck']):
+        j.update(retry=False, stopped=False, recovered='running')
+        write_job(j)
+        return j
+    if not bind_present():
+        return j
+    j.update(tries=j.get('tries', 0) + 1, tried_at=time.time())
+    write_job(j)  # 試す前に数える（途中で落ちても繰り返し続けない）
+    back = bring_back(j)
+    if back != 'down':
+        j.update(retry=False, stopped=False)
+        j['lines'].append(BACK_LINES[back])
+    elif j['tries'] >= RETRY_MAX:
+        j['retry'] = False
+        j['lines'].append('何度か試しましたが n8n を起動できません。自動ではもう起こしません（止まったままです）')
+    else:
+        j['lines'].append('n8n をまだ起動できません。後でもう一度試します')
+    write_job(j)
+    return j
+
+
+def settle_record(j, locked=False):
+    """途中のままの記録で unit が動いていない物は「中断」。止めたままなら起こし直して、そう記録する"""
+    if unfinished(j):
+        if unit_alive(j['plan']) or time.time() - j['ts'] < C['wait']['grace']:
+            return j
+    elif not wants_retry(j):
+        return j
+    lock = None
+    if not locked:
+        try:
+            lock = Lock()
+        except Fail:  # 手の保守が触っているかもしれない。勝手に起こさない
+            if not unfinished(j):
+                return j
+            return as_seen(j, '途中で止まった仕事があります。別の保守が動いているので、まだ起こし直していません')
+    try:
+        j = read_job(j['plan']) or j  # 調べている間に終わったかもしれない
+        if unfinished(j):
+            return j if unit_alive(j['plan']) else recover(j)
+        return retry_start(j) if wants_retry(j) else j
+    finally:
+        if lock:
+            lock.close()
+
+
+def settle_all(locked=False):
+    return [settle_record(j, locked) for j in all_jobs()]
+
+
+class Lock:
+    """手の保守（vps-apply・手順のスクリプト）と同じ lock"""
+
+    def __init__(self, wait=0):
+        os.makedirs(C['paths']['maint'], mode=0o700, exist_ok=True)
+        self.f = open(os.path.join(C['paths']['maint'], '.lock'), 'a')
+        end = time.time() + wait
+        while True:
+            try:
+                fcntl.flock(self.f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return
+            except OSError:
+                if time.time() >= end:
+                    self.f.close()
+                    raise Fail('busy')
+                time.sleep(0.5)
+
+    def close(self):
+        self.f.close()
+
+
+def tree_size(path):
+    total = 0
+    for root, _, files in os.walk(path):
+        for f in files:
+            try:
+                s = os.lstat(os.path.join(root, f))
+                total += s.st_size if stat.S_ISREG(s.st_mode) else 0
+            except OSError:
+                pass
+    return total
+
+
+def reply_of(j):
+    if j['state'] in ('queued', 'running'):
+        return {'ok': True, 'code': 'running', 'lines': j['lines']}
+    r = {'ok': j['state'] == 'done', 'code': j['code'], 'lines': j['lines']}
+    if j.get('reason'):
+        r['reason'] = j['reason']
+    return r
+
+
+def verb_run(action, want, plan, was):
+    lock = Lock()
+    try:
+        prior = read_job(plan)
+        if prior:  # 同じ plan は 2 回動かさない（返事が届かなかった時の呼び直しは、同じ結果を返す）
+            return dict(reply_of(settle_record(prior, locked=True)), repeat=True)
+        jobs = settle_all(locked=True)
+        if any(j['state'] in ('queued', 'running') for j in jobs):
+            raise Fail('busy')
+        info = inspect()
+        fp = fingerprint(info) if info else None
+        if fp is None or fp != want:
+            raise Fail('state_changed')
+        if was == 'down' and (info.get('State') or {}).get('Status') == 'running' and reach_host() == 200:
+            raise Fail('already_ok')
+        if not bind_present():
+            raise Fail('bind_address_missing')
+        t = time.time()
+        if sum(1 for j in jobs if t - j['ts'] < 3600) >= PER_HOUR or sum(1 for j in jobs if t - j['ts'] < 86400) >= PER_DAY:
+            raise Fail('rate_limited')
+        mount = data_mount(info)
+        src = str(mount.get('Source') or '')
+        if not os.path.isdir(src):
+            raise Fail('failed', 'no_data')
+        v = os.statvfs(C['paths']['maint'])
+        if v.f_bavail * v.f_frsize < 2 * tree_size(src):
+            raise Fail('low_disk')
+        for old in sorted(jobs, key=lambda j: j['ts'])[:-100]:
+            try:
+                os.unlink(job_path(old['plan']))
+            except OSError:
+                pass
+        job = {'plan': plan, 'action': action, 'fingerprint': fp, 'state': 'queued', 'code': 'running', 'step': 'start', 'stopped': False, 'ts': t, 'started_at': now_iso(), 'finished_at': None, 'lines': []}
+        write_job(job)
+        self_path = os.path.realpath(__file__)
+        rc, out = sh('systemd_run', '--quiet', '--collect', '--unit', unit_name(plan), '-p', 'After=docker.service', '-p', 'RuntimeMaxSec=900', '-p', 'TimeoutStopSec=180',
+                     '-p', 'ExecStopPost=%s -I %s _recover %s' % (sys.executable, self_path, plan), sys.executable, '-I', self_path, '_job', plan, merge=True)
+        if rc != 0:
+            job.update(state='failed', code='failed', reason='unit_start_failed', finished_at=now_iso(), lines=['直しの仕事を始められませんでした（何も変えていません）'])
+            write_job(job)
+            return reply_of(job)
+    finally:
+        lock.close()
+    end = time.time() + C['wait']['run']
+    while True:
+        j = read_job(plan)
+        if j and j['state'] in ('done', 'failed'):
+            return reply_of(j)
+        if time.time() >= end:
+            return {'ok': True, 'code': 'running', 'lines': (j or {}).get('lines', [])}
+        time.sleep(0.5)
+
+
+def verb_job(plan):
+    j = read_job(plan)
+    if not j:
+        return {'ok': False, 'code': 'no_job'}
+    j = settle_record(j)
+    r = {'ok': True, 'state': 'running' if j['state'] == 'queued' else j['state'], 'code': j['code'], 'lines': j['lines'], 'action': j.get('action'), 'started_at': j.get('started_at'), 'finished_at': j.get('finished_at')}
+    if j.get('reason'):
+        r['reason'] = j['reason']
+    return r
+
+
+# ── 直しの本体（一時の unit の中）──────────────────────────
+def pids():
+    return [(s, sh('systemctl', 'show', '-p', 'MainPID', '--value', s)[1].strip()) for s in C['watched']]
+
+
+def wait_host():
+    for _ in range(C['wait']['tries']):
+        if reach_host() == 200:
+            return True
+        time.sleep(C['wait']['nap'])
+    return False
+
+
+def backup(j, info, files):
+    """compose.yaml・container の設定・ログ。この道具の folder の中だけ（中に環境の鍵があるので root だけ）"""
+    root = os.path.join(C['paths']['maint'], 'e-nexus-fix')
+    os.makedirs(root, mode=0o700, exist_ok=True)
+    d = os.path.join(root, '%s-%s' % (datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ'), j['plan'][:8]))
+    os.mkdir(d, 0o700)
+    for i, f in enumerate(files):
+        shutil.copy2(f, os.path.join(d, os.path.basename(f) if i == 0 else '%d-%s' % (i, os.path.basename(f))))
+    with open(os.path.join(d, 'container.json'), 'w', encoding='utf-8') as h:
+        json.dump(info, h)
+    with open(os.path.join(d, 'container.log'), 'w', encoding='utf-8') as h:
+        h.write(sh('docker', 'logs', '--tail', '2000', C['container'], merge=True)[1])
+    return d
+
+
+def backup_data(src, d):
+    out = os.path.join(d, 'n8n_data.tgz')
+    for cmd in (['tar', '-C', src, '-czf', out, '.'], ['tar', '-tzf', out]):
+        try:
+            r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=420)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        if r.returncode != 0:
+            return False
+    return True
+
+
+def prune_backups(current):
+    root = os.path.dirname(current)
+    names = sorted(n for n in os.listdir(root) if BACKUP_NAME.match(n) and os.path.isdir(os.path.join(root, n)) and not os.path.islink(os.path.join(root, n)))
+    for n in names[:-KEEP_BACKUPS]:
+        if os.path.join(root, n) != current:
+            shutil.rmtree(os.path.join(root, n), ignore_errors=True)
+
+
+BACK_LINES = {
+    'running': 'n8n は動いています',
+    'started': 'n8n は起動し直しました',
+    'left': '止めた後に n8n が一度起動されて止まっているので、人の操作と見て起こしていません',
+    'down': 'n8n を起動できていません',
+}
+
+
+def is_running():
+    return ((inspect() or {}).get('State') or {}).get('Status') == 'running'
+
+
+def stays_running(seconds):
+    """seconds の間ずっと running。docker stop の途中はまだ running と読めるので、1 回では決めない"""
+    end = time.time() + seconds
+    while True:
+        if not is_running():
+            return False
+        if time.time() >= end:
+            return True
+        time.sleep(min(1, max(0.05, end - time.time())))
+
+
+def epoch(text):
+    try:
+        return datetime.datetime.strptime(str(text)[:19], '%Y-%m-%dT%H:%M:%S').replace(tzinfo=datetime.timezone.utc).timestamp()
+    except ValueError:
+        return 0
+
+
+def bring_back(j):
+    """自分で止めた n8n を止めたままにしない。BACK_LINES の鍵を返す（記録の recovered にも残す）"""
+    j['recovered'] = start_again(j)
+    return j['recovered']
+
+
+def start_again(j):
+    if is_running() and stays_running(C['wait']['stop_window' if j.get('step') == 'stop' else 'recheck']):
+        return 'running'
+    info = inspect()
+    if info is None:
+        if j['action'] == 'n8n.recreate' and j.get('compose'):
+            d, service, project, files = j['compose']
+            sh('docker', 'compose', '-p', project, *sum((['-f', f] for f in files), []), 'up', '-d', '--no-deps', '--no-recreate', '--pull', 'never', service, timeout=150, cwd=d)
+    else:
+        state = info.get('State') or {}
+        if state.get('Status') != 'running':
+            if j.get('stop_ts') and epoch(state.get('StartedAt')) > j['stop_ts'] + 1:
+                return 'left'
+            sh('docker', 'start', C['container'], timeout=60)
+    return 'started' if stays_running(C['wait']['recheck']) else 'down'
+
+
+def step(j, name, line=None):
+    j['step'] = name
+    if line:
+        j['lines'].append(line)
+    write_job(j)
+
+
+def do_job(j):
+    lock = Lock(C['wait']['lock'])
+    try:
+        j['state'] = 'running'
+        step(j, 'check')
+        info = inspect()
+        if info is None or fingerprint(info) != j['fingerprint']:
+            raise Fail('state_changed', lines=['直す前に状態が変わっていました（何も変えていません）'])
+        d, files, service, project = compose_of(info)
+        mount = data_mount(info)
+        image, tag = info.get('Image'), (info.get('Config') or {}).get('Image')
+        recreate = j['action'] == 'n8n.recreate'
+        if recreate:
+            rc, out = sh('docker', 'image', 'inspect', '-f', '{{.Id}}', str(tag))
+            if rc != 0 or out.strip() != image or not (d and service and project):
+                raise Fail('failed', 'image_mismatch', ['手元の image か compose の情報が今の n8n と合いません（何も変えていません）'])
+            j['compose'] = [d, service, project, files]
+        if not bind_present():
+            raise Fail('bind_address_missing', lines=['n8n が口を出す address がこの箱にありません（何も変えていません）'])
+        before = pids()
+        step(j, 'backup_config')
+        try:
+            bdir = backup(j, info, files)
+        except OSError:
+            raise Fail('failed', 'backup_failed', ['控えを作れませんでした（何も変えていません）'])
+        j['stopped'], j['stop_ts'] = True, time.time()  # 止める前に印（途中で落ちても起こし直せる）
+        for old in all_jobs():  # ここからはこの仕事が受け持つ。前の仕事の起こし直しは終わり
+            if old['plan'] != j['plan'] and old.get('retry'):
+                old['retry'] = False
+                write_job(old)
+        step(j, 'stop', 'n8n を止めます')
+        if sh('docker', 'stop', '-t', '60', C['container'], timeout=90)[0] != 0:
+            bring_back(j)
+            raise Fail('failed', 'stop_failed', ['n8n を止められませんでした'])
+        step(j, 'backup_data')  # 止まっている間に写す（動いている間の写しは DB が途中になりうる）
+        if not backup_data(str(mount.get('Source')), bdir):
+            back = bring_back(j)
+            raise Fail('failed', 'backup_failed', ['データを控えられませんでした。' + BACK_LINES[back]])
+        prune_backups(bdir)
+        if recreate:
+            with open(files[0], 'rb') as a, open(os.path.join(bdir, os.path.basename(files[0])), 'rb') as b:
+                same = a.read() == b.read()
+            if not same or fingerprint(info) != j['fingerprint']:
+                bring_back(j)
+                raise Fail('state_changed', lines=['compose の設定が途中で変わりました（作り直していません）'])
+            step(j, 'recreate', '同じ版・同じ設定・同じデータで箱を作り直します')
+            rc, _ = sh('docker', 'compose', '-p', project, *sum((['-f', f] for f in files), []), 'up', '-d', '--no-deps', '--force-recreate', '--pull', 'never', service, timeout=150, cwd=d, merge=True)
+            if rc != 0:
+                back = bring_back(j)
+                raise Fail('failed', 'recreate_failed', ['箱を作り直せませんでした。' + BACK_LINES[back]])
+            j['stopped'] = False
+            new = inspect()
+            data_id = lambda m: str((m or {}).get('Name') or (m or {}).get('Source') or '')  # 指紋と同じ見方（bind mount には Name が無い）
+            if new is None or new.get('Image') != image or data_id(data_mount(new)) != data_id(mount):
+                raise Fail('failed', 'data_mismatch', ['作り直した箱の版かデータの場所が違います'])
+        else:
+            step(j, 'start', 'n8n を起動します')
+            if sh('docker', 'start', C['container'], timeout=60)[0] != 0 and not is_running():
+                raise Fail('start_failed', 'start_failed', ['n8n を起動できませんでした（止まったままです）'])
+            j['stopped'] = False  # 起こした後は docker の restart の決まりに任せる
+        step(j, 'wait')
+        up = wait_host()
+        if up:
+            time.sleep(C['wait']['settle'])
+            up = (((inspect() or {}).get('State') or {}).get('Status') == 'running') and reach_host() == 200
+        if not up:
+            now = inspect()
+            if now is not None and not is_bound(now):
+                raise Fail('failed', 'port_unbound', ['起動しましたが、外へ出す口が付きません。' + ('作り直しても付きません' if recreate else '箱の作り直しは別のカードが要ります（ここで止めます）')])
+            raise Fail('failed', 'not_ready', ['起動しましたが、まだ届きません'])
+        if before != pids():
+            raise Fail('failed', 'other_service_changed', ['n8n は届きますが、ほかの service の PID が変わりました'])
+        j.update(state='done', code='done', finished_at=now_iso())
+        step(j, 'done', 'n8n に届くことを確かめました。ほかの service は変わっていません')
+    finally:
+        lock.close()
+
+
+class Interrupted(BaseException):
+    pass
+
+
+def finish_failed(j, code, reason, lines):
+    if j.get('stopped') and cannot_recover_now():  # 再起動の途中など。終わらせると起動の時の片付けが拾えない
+        j['lines'] += lines + ['今は起こし直せません。次の起動か次の確認で起こします']
+        write_job(j)
+        return
+    j.update(state='failed', code=code, reason=reason, finished_at=now_iso())
+    j['lines'] += lines
+    if j.get('stopped'):
+        if is_running():
+            j['stopped'] = False
+        elif j.get('recovered') != 'left':  # 止めたまま終わる：後で起こし直す印
+            j.update(retry=True, tries=j.get('tries', 0), tried_at=time.time())
+    write_job(j)
+
+
+def verb_inner_job(plan):
+    j = read_job(plan)
+    if not j or j['state'] != 'queued':
+        return {'ok': False, 'code': 'no_job'}
+
+    def stop(*_):
+        raise Interrupted()
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    try:
+        do_job(j)
+    except Fail as e:
+        finish_failed(j, e.code, e.reason, e.lines or ['直せませんでした'])
+    except BaseException as e:  # 何で落ちても、起こし直して本当の結果を残す
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        lines = ['仕事が途中で止まりました（%s・止まった所：%s）' % (type(e).__name__, j.get('step'))]
+        if j.get('stopped') and not cannot_recover_now():
+            lines.append(BACK_LINES[bring_back(j)])
+        finish_failed(j, 'failed', 'interrupted', lines)
+    return {'ok': True}
+
+
+def verb_recover(plan=None):
+    """plan あり：unit が終わる時に systemd が必ず呼ぶ（本体が KILL された時の受け皿）。
+    plan なし：起動の時の unit。再起動で ExecStopPost が動かなかった仕事を拾う。終わった記録には何もしない"""
+    lock = Lock(C['wait']['lock'])
+    try:
+        for j in [read_job(plan)] if plan else all_jobs():
+            if j and unfinished(j) and (plan or not unit_alive(j['plan'])):
+                recover(j)
+            elif j and not plan and wants_retry(j, boot=True):  # ExecStopPost では試し直さない（直後は同じ結果）
+                retry_start(j)
+    finally:
+        lock.close()
+    return {'ok': True}
+
+
+# ── 入口 ─────────────────────────────────────────────────
+def dispatch(argv):
+    """引数は gate が見た後でもここで必ず見直す（sudo の 1 行は引数を縛らない）"""
+    if len(argv) == 1 and argv[0] in ('status', 'logs', 'failures', 'guard'):
+        return {'status': verb_status, 'logs': verb_logs, 'failures': verb_failures, 'guard': verb_guard}[argv[0]]
+    if len(argv) == 2 and argv[0] == 'plan' and argv[1] in ACTIONS:
+        return lambda: verb_plan(argv[1])
+    if len(argv) in (4, 5) and argv[0] == 'run' and argv[1] in ACTIONS and HEX40.match(argv[2]) and HEX40.match(argv[3]) and (len(argv) == 4 or argv[4] in ('was=down', 'was=up')):
+        return lambda: verb_run(argv[1], argv[2], argv[3], argv[4][4:] if len(argv) == 5 else None)
+    if argv == ['_recover']:
+        return verb_recover
+    if len(argv) == 2 and argv[0] in ('job', '_job', '_recover') and HEX40.match(argv[1]):
+        return lambda: {'job': verb_job, '_job': verb_inner_job, '_recover': verb_recover}[argv[0]](argv[1])
+    return None
+
+
+def emit(obj):
+    def size(o):
+        return len(json.dumps(o, ensure_ascii=False, separators=(',', ':')).encode('utf-8', 'replace'))
+    for key in ('lines', 'failures'):
+        while size(obj) >= MAX_REPLY - 1 and obj.get(key):
+            obj[key] = obj[key][1:] if key == 'lines' else obj[key][:-1]
+    text = json.dumps(obj, ensure_ascii=False, separators=(',', ':')) if size(obj) < MAX_REPLY - 1 else '{"ok":false,"code":"failed"}'
+    sys.stdout.buffer.write(text.encode('utf-8', 'replace') + b'\n')
+
+
+def main(argv):
+    global C
+    fn = dispatch(argv)
+    if fn is None:
+        emit({'ok': False, 'code': 'not_allowed'})
+        return 1
+    os.umask(0o077)
+    try:
+        C = load_config()
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        emit({'ok': False, 'code': 'not_configured'})
+        return 1
+    try:
+        r = fn()
+    except Fail as e:
+        r = {'ok': False, 'code': e.code}
+        if e.reason:
+            r['reason'] = e.reason
+    except Exception as e:  # 中身（path・鍵が混ざりうる）は返さない
+        r = {'ok': False, 'code': 'failed', 'reason': re.sub(r'[^a-z]', '', type(e).__name__.lower())[:40]}
+    emit(r)
+    return 0 if r.get('ok') else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

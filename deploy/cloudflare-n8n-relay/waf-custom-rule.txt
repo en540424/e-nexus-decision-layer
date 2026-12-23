@@ -1,0 +1,1 @@
+(http.host eq "<HOST>" and (all(http.request.headers["cf-access-client-id"][*] ne "<CLIENT_ID>") or not http.request.method in {"GET" "PUT" "POST"} or not (starts_with(http.request.uri.path, "/api/v1/") or http.request.uri.path eq "/rest/settings")))

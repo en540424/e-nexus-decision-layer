@@ -1,0 +1,19 @@
+#!/bin/bash -p
+# 決まった直しの鍵の forced command（docs/repair.md §6・§12）。authorized_keys の restrict,command="…" で、この鍵の接続は必ずここへ来る。
+# SSH_ORIGINAL_COMMAND は「決まった形と完全に一致するか」だけを見る。shell に渡さない・eval しない・分けるのは形が合った後だけ。
+# -p：呼び手の環境から BASH_ENV・関数を読み込ませない
+set -uf
+LC_ALL=C
+export LC_ALL
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+deny() { printf '{"ok":false,"code":"not_allowed"}\n'; exit 1; }
+
+cmd=${SSH_ORIGINAL_COMMAND-}
+[ "${#cmd}" -le 160 ] || deny
+# ^ と $ は文字列の先頭と末尾（行ではない）＝改行を挟んだ 2 行目は通らない
+re='^(status|logs|failures|guard|plan n8n\.(restart|recreate)|run n8n\.(restart|recreate) [0-9a-f]{40} [0-9a-f]{40}( was=(down|up))?|job [0-9a-f]{40})$'
+[[ $cmd =~ $re ]] || deny
+IFS=' ' read -r -a args <<<"$cmd"
+exec /usr/bin/sudo -n /usr/local/libexec/e-nexus-fix/fix "${args[@]}"

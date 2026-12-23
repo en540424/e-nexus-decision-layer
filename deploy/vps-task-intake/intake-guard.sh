@@ -26,6 +26,7 @@ IG_NODE="${IG_NODE:-/usr/bin/node}"
 IG_UNIT=e-nexus-task-intake.service
 IG_WAIT_TRIES="${IG_WAIT_TRIES:-20}"
 IG_STABLE_SEC="${IG_STABLE_SEC:-5}"
+IG_DROPIN="${IG_DROPIN:-$IG_UNIT_FILE.d/20-approval-key.conf}"  # 承認の署名の鍵を渡す drop-in（鍵と一緒の時だけ入る・2026-12-23）
 IG_DIR=
 IG_HAD_PREV=0
 IG_PREV_PID=
@@ -39,10 +40,11 @@ ig_files() {
   printf '%s\t%s\n' "$IG_APP/scripts/lib/task-hub/wire.mjs" wire.mjs
   printf '%s\t%s\n' "$IG_SOURCES" sources.json
   printf '%s\t%s\n' "$IG_UNIT_FILE" unit.service
+  printf '%s\t%s\n' "$IG_DROPIN" approval-key.conf
 }
 
 # $1=保守のフォルダ（/var/lib/e-nexus-maint/<時刻>）。受け口がまだ入っていなければ退避しない（初めての install は戻す先が無い）。
-# 4 つのどれかが symlink なら始めない（戻す時に link を消してしまう・監査 4）＝何も変えていない状態で 1 を返す
+# どれかが symlink なら始めない（戻す時に link を消してしまう・監査 4）＝何も変えていない状態で 1 を返す
 ig_backup() {
   IG_DIR="$1/intake"
   local src name
@@ -102,7 +104,7 @@ ig_drop_removed() {
   "$IG_NODE" -e 'const fs=require("fs");const[f,id]=process.argv.slice(1);const j=JSON.parse(fs.readFileSync(f,"utf8"));if(Object.hasOwn(j,id)){delete j[id];fs.writeFileSync(f,JSON.stringify(j,null,2)+"\n");}' "$IG_SOURCES" "$IG_KEEP_REMOVED"
 }
 
-# 退避した版へ戻す。IG_RESTORE_OK=1 は「4 つを全部戻せた」。動いたかどうかに関わらず 1 を返す（更新は失敗）
+# 退避した版へ戻す。IG_RESTORE_OK=1 は「全部戻せた」。動いたかどうかに関わらず 1 を返す（更新は失敗）
 ig_rollback() {
   IG_RESTORE_OK=0
   if [ "$IG_HAD_PREV" != 1 ] || [ ! -f "$IG_DIR/manifest" ]; then

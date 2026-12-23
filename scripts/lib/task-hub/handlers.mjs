@@ -1,6 +1,6 @@
 /**
  * Task Hub の handler（2026-11-09・MA-24）。ここにあるものだけが無人で走りうる。どれも「読む・自分の記録に書く」だけ。
- * process を起こさない（唯一の例外：claude.session.start〈2026-12-18・human_required＝Human の承認の後だけ・claude-session-handler.mjs〉）・メールや予定を操作しない（そういう handler はそもそも無い。intents.json の handler: null の intent は承認されても blocked/no_handler）。
+ * process を起こさない（唯一の例外：claude.session.start〈2026-12-18・human_required＝Human の承認の後だけ・claude-session-handler.mjs〉。2026-12-23 から fix.* は決まった実行役を呼ぶ＝fix-client.mjs）・メールや予定を操作しない（そういう handler はそもそも無い。intents.json の handler: null の intent は承認されても blocked/no_handler）。
  * 通信は Dropbox の業務の handler（business-handlers.mjs・2026-11-13）だけ：role ごとの資格情報（読みは書けない・書きは App folder の中だけ）と business ごとの許可フォルダ。
  *
  * handler の形：{ resumable, run({ task, store, config, signal, now }) → { result } }。result は JSON で 16 KiB まで。
@@ -27,6 +27,7 @@ import { CLAUDE_SESSION_HANDLER } from './claude-session-handler.mjs';
 import { hostMetrics } from '../host-metrics.mjs';
 import { hermesWorkOf, isHermesJobTask } from './work-route.mjs';
 import { makeWorkRequestHandler } from './work-handler.mjs';
+import { FIX_HANDLERS } from './fix-handlers.mjs';
 import { inboxView } from '../inbox/dropbox-inbox.mjs';
 import { backupsView } from '../t7/backup-view.mjs';
 import { modelsView } from '../model-watch/view.mjs';
@@ -399,4 +400,5 @@ export const HANDLERS = Object.freeze({
   ...FILE_HANDLERS, // 2026-12-07：Mac の許可した folder を読む・AI 作業領域へ下書き（config.files の範囲）
   ...GDRIVE_HANDLERS, // 2026-12-12：Google Drive を読むだけ（drive.readonly・config.gdrive の範囲）
   ...GDRIVE_ARTIFACT_HANDLERS, // 2026-12-12：成果物の folder へ作るだけ（drive.file・原本は読むだけ・更新・削除・共有の道は無い）
+  ...FIX_HANDLERS, // 2026-12-23：決まった直し（docs/repair.md）。実行役（別ユーザー）を呼ぶだけ・鍵は持たない
 });

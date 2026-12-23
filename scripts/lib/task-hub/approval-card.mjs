@@ -5,10 +5,13 @@
  *
  * 決まった形（日本語・4500 字まで）：何を・どこで・何が変わるか（台帳の card。無ければ intent と分類から作る）／業務／中身（params。キー順固定・見えない文字は \uXXXX・
  * **全文**。入りきらない中身は切らずに「カードでは承認できない」と書く）／確認コード（先頭 12 桁）と content_digest の全部（64 桁＝カードが同じなら中身も同じ）／期限。
+ * 期限は台帳の approval_ttl_minutes（無ければ 24 時間）。fix.run（2026-12-23・docs/repair.md）だけは 1 行目が「【直し】…」で、実行役の書いた say を行で先に見せる。
+ * 他の intent のカードは必ず「何を：」で始まる＝台帳の文や params で「【直し】」を 1 行目に作れない。実行役は台帳を絞ったこの module の写しを使う。
  * 見えない文字・キー順固定の処理は scripts/task-hub.mjs の show と同じ物（ここが正本で、show はここから読む）。
  */
 import { readFileSync } from 'node:fs';
-import { confirmCodeOf } from './approval.mjs';
+import { FIX_RUN_INTENT, approvalTtlMs, confirmCodeOf } from './approval.mjs';
+import { FIX_CARD_HEAD } from './wire.mjs';
 
 export const CARD_MAX_CHARS = 4500;
 /** カードの UTF-8 の大きさの上限（状態の封の本文 16 KiB に収める）。これを越える中身はカードで承認できない */
@@ -54,20 +57,45 @@ function cardLines(task, entry) {
 
 const fitsCard = (text) => [...text].length <= CARD_MAX_CHARS && Buffer.byteLength(text, 'utf8') <= CARD_MAX_BYTES;
 
+/** 期限の行。台帳に approval_ttl_minutes が無い intent は今までと 1 字も変えない */
+function expiryLine(entry) {
+  const minutes = approvalTtlMs(entry) / 60_000;
+  return `期限：承認から ${minutes % 60 === 0 ? `${minutes / 60} 時間` : `${minutes} 分`}`;
+}
+
+/** say の 1 行。改行も \uXXXX にして必ず「・」で始める＝say でカードの別の行を作れない */
+const sayLine = (s) => `・${escapeHidden(s).replaceAll('\n', '\\u000a')}`;
+
+/**
+ * fix.run の先頭の行（1 行目の決まった形＋ say）と、「中身」に出す params。say は上に読める形で出すので中身からは除く。
+ * say が文字列の配列でない時は除かない（カードから消える項目を作らない）
+ */
+function fixParts(task) {
+  if (task.intent !== FIX_RUN_INTENT) return { head: [], shown: task };
+  const { say, ...rest } = task.params ?? {};
+  const readable = Array.isArray(say) && say.every((s) => typeof s === 'string');
+  return {
+    head: [`${FIX_CARD_HEAD}${task.params?.action === 'selftest' ? '試験（何も変えない）' : '本番を変える'}`, ...(readable ? say.map(sayLine) : [])],
+    shown: readable ? { ...task, params: rest } : task,
+  };
+}
+
 /** 全文のカード（切らない）。大きすぎれば null */
 function fullCard(task, catalog) {
   const entry = catalog?.intents?.[task.intent] ?? null;
   const [what, where, changes] = cardLines(task, entry);
+  const { head, shown } = fixParts(task);
   const text = [
+    ...head,
     `何を：${what}`,
     `どこで：${where}`,
     `何が変わるか：${changes}`,
     `業務：${line(task.business, 48)}`,
     '中身（全文）：',
-    fullParams(task),
+    fullParams(shown),
     `確認コード：${confirmCodeOf(task)}`,
     `指紋（content_digest の全部）：${String(task.content_digest)}`,
-    '期限：承認から 24 時間',
+    expiryLine(entry),
   ].join('\n');
   return fitsCard(text) ? text : null;
 }
@@ -93,9 +121,12 @@ export function cardApprovable(task, catalog = readDefaultCatalog()) {
 export const APPROVAL_HOW_TOO_LONG = 'This task is too long for a confirmation card. It cannot be approved here; ask the human to read and approve it at the terminal of the private machine (node scripts/task-hub.mjs show <task_id>).';
 export const APPROVAL_HOW = 'Only if the human explicitly asks in this conversation to approve or reject this task: call approve_task (or reject_task) with task_ref, confirm_code and card exactly as given here. The human confirms in Claude\'s confirmation card. Never call it on your own initiative. If result.approval_error is present the approval was refused; tell the human the code.';
 
+/** fix.run のカードは中身（何が起きるか）を依頼元がまとめ直さない */
+const FIX_HOW = ' This is a repair card: read its first lines to the human aloud, verbatim and in full, before asking; never summarize them.';
+
 /** outbox・状態の写しに載せる approval の塊。カードを使えない task には無し */
 export function approvalNotice(task, catalog) {
   if (task.state !== 'awaiting_approval' || task.class === 'forbidden' || catalog?.intents?.[task.intent]?.card_approval === false) return null;
   if (cardTooLong(task, catalog)) return { confirm_code: confirmCodeOf(task), card: approvalCard(task, catalog), how: APPROVAL_HOW_TOO_LONG, card_approvable: false };
-  return { confirm_code: confirmCodeOf(task), card: approvalCard(task, catalog), how: APPROVAL_HOW };
+  return { confirm_code: confirmCodeOf(task), card: approvalCard(task, catalog), how: task.intent === FIX_RUN_INTENT ? APPROVAL_HOW + FIX_HOW : APPROVAL_HOW };
 }

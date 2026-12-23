@@ -21,6 +21,12 @@ Task Hub の承認待ちの task を、Mac の端末に打つ代わりに Claude
 - **承認 → 却下の順**：承認の封は通常の封の後に received_at の順で処理する。承認の後でまだ `queued` の task への却下は `rejected`（via duet_card）に取り消す。走り出した後は取り消せない。
 - 監査：結果（成功も各エラーコードも）は Task Hub の監査 log に残る（params・カードの文・鍵は書かない）。nonce は通常の封と同じく replay を拒む。
 
+## 2-2. 決まった直し（`fix.run`・2026-12-23・`docs/repair.md`）のカードで違う所
+- **期限は intent ごと**：台帳の `approval_ttl_minutes`（`fix.run` は 120＝「期限：承認から 2 時間」）。封の古さ・承認の期限の両方がこの長さになる。指定の無い intent は今までどおり 24 時間（カードの文も同じ）。承認待ちは `awaiting_ttl_minutes`（`fix.run` は 24 時間・指定が無ければ 7 日）で消える。
+- **1 行目が決まった形**：`【直し】本番を変える` か `【直し】試験（何も変えない）`。続けて実行役の書いた文を「・」で 1 行ずつ出す（中身の JSON には繰り返さない）。他の intent のカードは必ず「何を：」で始まる。依頼元は最初の行をまとめずにそのまま読み上げる。
+- **承認の封の原文を残す（proof）**：VPS の Ed25519 の署名 `esig` がある時だけ承認を受け、`task.approval.proof`（channel・source・received_at・nonce・body・esig）に残して実行役に渡す。`esig` が無ければ `approval_not_signed`（承認待ちのまま）。**端末（`approve`）では承認できない**（`fix_run_card_only`・却下はできる）。
+- `fix.run` は外から出せない（`hub_only`）。`fix.prepare` が Task Hub の中で作る。
+
 ## 3. 限界（正直に）
 - **確認コードはもう秘密ではない**（以前は outbox に出さなかった）。承認の根拠は、承認専用の署名と、Human が claude.ai で確認カードを押したこと。
 - **VPS が乗っ取られると承認の封を偽造できる**（VPS は channel の鍵を持つ）。以前は承認が Mac の端末だけで、VPS の侵害では承認できなかった。Mac は config・digest・カードの文を見るが、「Human が押した」ことは Mac から確かめられない。VPS の守りが承認の守りに加わった。有効にする時はこれを受け入れる判断。

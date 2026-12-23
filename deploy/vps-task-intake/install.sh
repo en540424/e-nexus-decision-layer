@@ -3,6 +3,9 @@
 #   sudo bash install.sh                          入れる（何度流しても同じ結果。channel の鍵と sources は再利用）
 #   sudo bash install.sh add-source <id> [intents] bot の Bearer 鍵を作る（hash だけを保存・鍵は画面に 1 回だけ）。intents は a.b,c.* のように , 区切り
 #   sudo bash install.sh remove-source <id>
+# 承認の署名の鍵（2026-12-23・docs/repair.md §3）：TASK_INTAKE_APPROVAL_KEY=1 を付けた回に VPS の上で Ed25519 の組を作る（作り直さない）。
+#   秘密鍵は /etc/e-nexus/task-intake-approval.key（0600 root）・systemd の LoadCredential でだけ渡す。公開鍵は毎回「APPROVAL_PUBLIC_KEY <base64>」の 1 行で出す（Mac の実行役へ）。
+#   順番：Mac の Task Hub が esig を受けられる版になってから付ける（前の版の Mac は知らない項目のある封を断る）
 #   sudo bash install.sh set-scope <id> <intents> [businesses]   登録済みの bot の intents・businesses だけを替える（鍵は変えない・2026-11-13）
 # 変えるもの：user edl-task-intake・/opt/e-nexus-task-intake・/etc/e-nexus/task-intake.env・/etc/e-nexus/task-intake-sources.json・/var/lib/e-nexus-task-intake・unit e-nexus-task-intake.service だけ。
 # 変えないもの：既存の service・Docker・Tailscale の Serve／Funnel・cloudflared の設定・firewall・package。Cloudflare の経路（公開の入口）は Human が README の手順で足す。
@@ -16,6 +19,9 @@ APP=/opt/e-nexus-task-intake
 SAVED_PORT="$(sed -n 's/^TASK_INTAKE_PORT=//p' "$ENV_FILE" 2>/dev/null || true)"
 PORT="${TASK_INTAKE_PORT:-${SAVED_PORT:-8796}}"  # 8790〜8793 は VPS staging の候補・8795 は heartbeat なので避ける
 UNIT=e-nexus-task-intake.service
+APPROVAL_KEY=/etc/e-nexus/task-intake-approval.key
+APPROVAL_PUB=/etc/e-nexus/task-intake-approval.pub
+DROPIN_DIR="/etc/systemd/system/$UNIT.d"
 WATCHED="en-product-hub audio-processor cloudflared tailscaled docker e-nexus-heartbeat"
 
 [ "$(id -u)" = 0 ] || { echo "root で実行してください" >&2; exit 2; }
@@ -79,6 +85,21 @@ fi
 
 ( set -a; . "$ENV_FILE"; set +a; "$NODE" "$APP/deploy/vps-task-intake/intake.mjs" --check ) || { echo "NG：env か sources の形が違います（service は変えていません）" >&2; exit 1; }
 install -m 0644 "$HERE/e-nexus-task-intake.service" "/etc/systemd/system/$UNIT"
+if [ "${TASK_INTAKE_APPROVAL_KEY:-}" = 1 ] && [ ! -f "$APPROVAL_KEY" ]; then
+  # 一度に両方を作ってから置く（片方だけが残らない）
+  "$NODE" -e 'const{generateKeyPairSync}=require("crypto"),fs=require("fs");const k=generateKeyPairSync("ed25519");const[a,b]=process.argv.slice(1);fs.writeFileSync(b,k.publicKey.export({type:"spki",format:"pem"}),{mode:0o644});fs.writeFileSync(a+".tmp",k.privateKey.export({type:"pkcs8",format:"pem"}),{mode:0o600,flag:"wx"});fs.renameSync(a+".tmp",a);' "$APPROVAL_KEY" "$APPROVAL_PUB"
+  chown root:root "$APPROVAL_KEY"
+  chmod 0600 "$APPROVAL_KEY"
+  chmod 0644 "$APPROVAL_PUB"
+fi
+if [ -f "$APPROVAL_KEY" ]; then
+  # drop-in は鍵がある時だけ入れる（LoadCredential の file が無いと service が起きない）
+  install -d -m 0755 "$DROPIN_DIR"
+  printf '[Service]\nLoadCredential=approval-key:%s\n' "$APPROVAL_KEY" > "$DROPIN_DIR/20-approval-key.conf"
+  chmod 0644 "$DROPIN_DIR/20-approval-key.conf"
+else
+  rm -f "$DROPIN_DIR/20-approval-key.conf"
+fi
 systemctl daemon-reload
 systemctl enable "$UNIT" >/dev/null
 systemctl restart "$UNIT"
@@ -91,4 +112,7 @@ if command -v curl >/dev/null; then
 fi
 AFTER="$(pids)"
 [ "$BEFORE" = "$AFTER" ] || { echo "NG：既存の service の PID が変わりました：$BEFORE → $AFTER" >&2; exit 1; }
+if [ -f "$APPROVAL_PUB" ] && [ -f "$APPROVAL_KEY" ]; then
+  echo "APPROVAL_PUBLIC_KEY $(sed -n '/^-----/!p' "$APPROVAL_PUB" | tr -d '\n')"
+fi
 echo "OK：127.0.0.1:$PORT で動いています。既存の service は変わっていません。次は README の bot 鍵と Cloudflare の手順へ（公開の入口を足すのは Human）"

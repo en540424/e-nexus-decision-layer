@@ -3,6 +3,8 @@
 #   bash vps-apply.sh [--heartbeat] [--intake] [--source <id> --intents <a.b,c.d> [--businesses <b1,b2>]] [--remove-source <id>] [--handoff-dir <dir>] [--handoff-owner <user>]
 #   --remove-source  使わなくなった bot の source を外す（2026-12-04・Grok Bot の解約）。鍵の hash を sources から消して受け口を再起動＝その鍵は 401。
 #                無ければ何もしない。--source と同じ id は不可（足して外すことはしない）
+#   --approval-key  承認の署名の鍵を VPS で作って受け口に渡す（2026-12-23・--intake と一緒に。1 回だけ作る）。公開鍵は「APPROVAL_PUBLIC_KEY <base64>」の行で出る。
+#                Mac の Task Hub を先に新しい版にする。失敗の時は drop-in ごと前の版へ戻る（作った鍵の file は残る・使われない）
 #   --businesses その bot が出せる business（2026-11-13・Mac の config と 2 重）。登録済みの bot は intents・businesses だけ替える（鍵は作り直さない）。
 #                省くと今の businesses のまま（制限を黙って外さない）。外す時だけ --businesses all
 #
@@ -22,11 +24,12 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 SRC="$(cd "$HERE/../.." && pwd)"
 [ "$(id -u)" = 0 ] || { echo "NG root で実行してください" >&2; exit 2; }
 
-do_hb=0; do_intake=0; source_id=; intents=; businesses=; remove_id=; handoff_dir=; handoff_owner="${SUDO_USER:-root}"
+do_hb=0; do_intake=0; approval_key=; source_id=; intents=; businesses=; remove_id=; handoff_dir=; handoff_owner="${SUDO_USER:-root}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --heartbeat) do_hb=1; shift ;;
     --intake) do_intake=1; shift ;;
+    --approval-key) approval_key=1; shift ;;
     --source) source_id="${2:-}"; shift 2 ;;
     --intents) intents="${2:-}"; shift 2 ;;
     --businesses) businesses="${2:-}"; shift 2 ;;
@@ -42,6 +45,7 @@ done
 [ -z "$remove_id" ] || [ "$remove_id" != "$source_id" ] || { echo "NG --source と --remove-source が同じ" >&2; exit 2; }
 [ -z "$intents" ] || [[ "$intents" =~ ^[a-z0-9][a-z0-9.*-]*(,[a-z0-9][a-z0-9.*-]*){0,30}$ ]] || { echo "NG --intents の形" >&2; exit 2; }
 [ -z "$businesses" ] || [ "$businesses" = all ] || [[ "$businesses" =~ ^[a-z0-9][a-z0-9-]{0,62}(,[a-z0-9][a-z0-9-]{0,62}){0,19}$ ]] || { echo "NG --businesses の形" >&2; exit 2; }
+[ -z "$approval_key" ] || [ "$do_intake" = 1 ] || { echo "NG --approval-key は --intake と一緒に" >&2; exit 2; }
 id "$handoff_owner" >/dev/null 2>&1 || { echo "NG --handoff-owner の user が無い" >&2; exit 2; }
 owner_home="$(getent passwd "$handoff_owner" | cut -d: -f6)"
 handoff_dir="${handoff_dir:-$owner_home/.e-nexus-handoff}"
@@ -151,7 +155,7 @@ if [ "$do_intake" = 1 ]; then
   # 受け口がまだ無い時だけ前の受け渡しの file を消す（前の回が途中で止まり、Mac がまだ取っていない鍵を消さない）
   [ -f "$IG_ENV" ] || rm -f "$ch_out"
   IG_CHANGED=1; IG_EXPECT_RESTART=1
-  TASK_INTAKE_KEY_OUT="$ch_out" bash "$SRC/deploy/vps-task-intake/install.sh" || intake_fail "install.sh が失敗しました"
+  TASK_INTAKE_APPROVAL_KEY="$approval_key" TASK_INTAKE_KEY_OUT="$ch_out" bash "$SRC/deploy/vps-task-intake/install.sh" || intake_fail "install.sh が失敗しました"
   if [ -f "$ch_out" ]; then { chown "$handoff_owner" "$ch_out" && chmod 0600 "$ch_out"; } || intake_fail "channel の鍵の file の持ち主・mode を設定できませんでした"; fi
   if [ -f "$ch_out" ]; then echo "OK intake：channel の鍵は受け渡しの file にある（Mac が取る）"; else echo "OK intake：channel の鍵は前からある（新しく作っていない＝Mac の Keychain の鍵をそのまま使う）"; fi
 fi

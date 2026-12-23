@@ -1,0 +1,37 @@
+[Unit]
+Description=E-NEXUS n8n relay (fixed routes only; holds the n8n API key)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=e-nexus-relay
+ExecStart=/usr/bin/node /opt/e-nexus-n8n-relay/relay.mjs
+Restart=on-failure
+RestartSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectProc=invisible
+ProtectHostname=true
+ProtectClock=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+UMask=0077
+MemoryMax=192M
+CPUQuota=25%
+TasksMax=32
+
+[Install]
+WantedBy=multi-user.target

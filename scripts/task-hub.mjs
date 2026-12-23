@@ -22,7 +22,7 @@ import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { approve, confirmCodeOf, dismiss, reject } from './lib/task-hub/approval.mjs';
+import { FIX_RUN_INTENT, approvalTtlMs, approve, confirmCodeOf, dismiss, reject } from './lib/task-hub/approval.mjs';
 import { escapeHidden, fullParams, sortKeys } from './lib/task-hub/approval-card.mjs';
 import { keepEvent, keepMail } from './lib/task-hub/digest.mjs';
 import { HANDLERS } from './lib/task-hub/handlers.mjs';
@@ -111,8 +111,8 @@ export { escapeHidden, fullParams, sortKeys };
 export const showView = (t) => ({
   task_id: t.task_id, state: t.state, class: t.class, handler: t.handler, source: t.source, channel: t.channel, business: t.business, intent: t.intent,
   summary: brief(t.summary), params: t.state === 'awaiting_approval' ? sortKeys(t.params) : brief(t.params), decision: t.decision, attempts: `${t.attempts}/${t.max_attempts}`, next_try_at: t.next_try_at, error: t.error,
-  result: brief(t.result), approval: t.approval,
-  ...(t.state === 'awaiting_approval' ? { params_note: 'params は全文（承認の対象）', confirm_code: confirmCodeOf(t), confirm_hint: `approve ${t.task_id} --confirm ${confirmCodeOf(t)}` } : {}),
+  result: brief(t.result), approval: t.approval?.proof ? { ...t.approval, proof: '(VPS の署名つきの承認の封・実行役だけが使う)' } : t.approval,
+  ...(t.state === 'awaiting_approval' ? { params_note: 'params は全文（承認の対象）', confirm_code: confirmCodeOf(t), confirm_hint: t.intent === FIX_RUN_INTENT ? `承認は Duet の確認カードだけ。却下は reject ${t.task_id} --confirm ${confirmCodeOf(t)}` : `approve ${t.task_id} --confirm ${confirmCodeOf(t)}` } : {}),
   ...(t.state === 'stopped' ? { confirm_code: confirmCodeOf(t), confirm_hint: `dismiss ${t.task_id} --confirm ${confirmCodeOf(t)}` } : {}),
   history: t.history.slice(-10), created_at: t.created_at, updated_at: t.updated_at,
 });
@@ -154,7 +154,7 @@ export async function main(argv, { out = (s) => console.log(s), err = (s) => con
       let input;
       try { input = JSON.parse(readSmallFile(path.resolve(expand(a.file)), 1_048_576)); } catch { err('--file を JSON として読めない'); return 2; }
       const r = await submitLocal(input, { store, policy: p, now });
-      out(r.ok ? `${r.task_id} ${r.state}${r.duplicate ? ' (duplicate)' : ''}` : `拒否 ${r.code}`);
+      out(r.ok ? `${r.task_id} ${r.state}${r.duplicate ? ' (duplicate)' : ''}` : `拒否 ${r.code}${r.hint ? `（${r.hint}）` : ''}`);
       return r.ok ? 0 : 1;
     }
     case 'list': {
@@ -172,8 +172,10 @@ export async function main(argv, { out = (s) => console.log(s), err = (s) => con
     case 'dismiss': {
       // approve は記録の直前に承認する params の全文を見せる（端末と確認コードが通った時だけ）
       const shown = (t) => out(`承認する内容（params の全文）：${t.business} ${t.intent} ${t.task_id}\n${fullParams(t)}`);
-      const r = a.command === 'approve' ? approve(store, a.positional[0], { confirm: a.confirm, isTTY, now, beforeRecord: shown, via }) : (a.command === 'reject' ? reject : dismiss)(store, a.positional[0], { confirm: a.confirm, isTTY, now, via });
-      out(r.ok ? `${{ approve: '承認しました', reject: '却下しました', dismiss: '確認して閉じました' }[a.command]} ${r.task.task_id} → ${r.task.state}` : `できません（${r.code}）`);
+      // 承認の期限は台帳の intent ごと（approval_ttl_minutes・無ければ 24 時間）
+      const ttlMs = a.command === 'approve' ? approvalTtlMs(loadCatalog().intents[store.readTask(a.positional[0])?.intent]) : undefined;
+      const r = a.command === 'approve' ? approve(store, a.positional[0], { confirm: a.confirm, isTTY, now, beforeRecord: shown, via, ttlMs }) : (a.command === 'reject' ? reject : dismiss)(store, a.positional[0], { confirm: a.confirm, isTTY, now, via });
+      out(r.ok ? `${{ approve: '承認しました', reject: '却下しました', dismiss: '確認して閉じました' }[a.command]} ${r.task.task_id} → ${r.task.state}` : r.code === 'fix_run_card_only' ? 'できません（fix_run_card_only）：直しの実行は Duet の確認カードでだけ承認できます（端末の承認には VPS の署名が無く、実行役が必ず断ります）' : `できません（${r.code}）`);
       return r.ok ? 0 : 1;
     }
     case 'run': {

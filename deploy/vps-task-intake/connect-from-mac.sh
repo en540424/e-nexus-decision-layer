@@ -30,6 +30,7 @@ while [ $# -gt 0 ]; do
     --public-url) public_url="${2:-}"; shift 2 ;;
     --heartbeat) flags+=(--heartbeat); shift ;;
     --intake) flags+=(--intake); shift ;;
+    --approval-key) flags+=(--approval-key); shift ;;  # 承認の署名の鍵を VPS で作る（docs/repair.md §3・--intake と一緒に）
     --source) source_id="${2:-}"; shift 2 ;;
     --intents) intents="${2:-}"; shift 2 ;;
     --businesses) businesses="${2:-}"; shift 2 ;;

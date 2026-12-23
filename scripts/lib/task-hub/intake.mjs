@@ -23,13 +23,21 @@ function looseKey(body) {
 }
 const INITIAL = Object.freeze({ forbidden: 'blocked', human_required: 'awaiting_approval', auto: 'queued', ai_check: 'queued' });
 
-async function admit({ source, channel, envelope, store, policy, now }) {
+async function admit({ source, channel, envelope, store, policy, now, internal = false }) {
   let c;
   try { c = await policy.classify({ source, channel, envelope, store, now }); } catch { c = { ok: true, class: 'human_required', handler: null, reasons: ['classifier_failed'], catalog_class: 'human_required', gateway: { status: 'error', next: 'human', reason: 'classifier_failed' }, entry: null }; }
   if (!c.ok) {
     store.audit({ event: 'intake_rejected', code: c.code }, now);
     if (NOTICE_CODES.has(c.code)) store.rejectNotice({ source, channel, idempotency_key: envelope.idempotency_key, code: c.code }, now);
     return { ok: false, code: c.code };
+  }
+  // hub_only（fix.run）：中身は Task Hub が実行役の plan から作る。外（封・CLI）から来た物は task にしない
+  if (!internal && c.entry?.hub_only) {
+    const hint = c.entry.usage;
+    store.audit({ event: 'intake_rejected', code: 'hub_only' }, now);
+    // 同じ鍵の task がある時は知らせない（板の承認カードを「受け付けなかった」で上書きしない）
+    if (!store.findByKey(source, envelope.idempotency_key)) store.rejectNotice({ source, channel, idempotency_key: envelope.idempotency_key, code: 'hub_only', hint }, now);
+    return { ok: false, code: 'hub_only', ...(hint ? { hint } : {}) };
   }
   const state = c.invalid ? 'rejected' : INITIAL[c.class];
   const code = c.invalid ?? (state === 'blocked' ? 'forbidden_intent' : null);
@@ -39,6 +47,7 @@ async function admit({ source, channel, envelope, store, policy, now }) {
     hint: c.invalid === 'params_invalid' ? c.entry?.usage : undefined, // 形の誤りで断った時だけ、台帳の呼び方の 1 行を添える（2026-11-16）
     content_digest: contentDigest({ source, business: envelope.business, intent: envelope.intent, params: envelope.params }),
     timeout_ms: c.entry?.timeout_ms ?? 10_000,
+    ...(c.entry?.max_attempts ? { max_attempts: c.entry.max_attempts } : {}),
   }, now);
   if (made.conflict) {
     store.audit({ task_id: made.task_id, event: 'intake_rejected', code: 'idempotency_conflict' }, now);
@@ -107,7 +116,7 @@ export async function submitInternal({ source, business, intent, params, idempot
   const channel = policy.config.sources[source]?.channels?.[0];
   const parsed = parseEnvelope({ v: 1, idempotency_key, business, intent, params, summary });
   if (!channel || !parsed.ok) return { ok: false, code: channel ? `envelope_${parsed.code}` : 'unknown_source' };
-  return admit({ source, channel, envelope: parsed.envelope, store, policy, now });
+  return admit({ source, channel, envelope: parsed.envelope, store, policy, now, internal: true });
 }
 
 /** 呼び出し側は run.lock を持つこと（scripts/task-hub.mjs の intake が持つ）。inbox の *.json（1 file ＝ 1 封）を順に取り込み、done/ か rejected/ へ移す（残す＝監査）。普通の file 以外（symlink・FIFO）・大きすぎる file は読まずに rejected へ（開く時に O_NOFOLLOW・O_NONBLOCK で確かめる＝lstat の後の差し替えで止まらない） */

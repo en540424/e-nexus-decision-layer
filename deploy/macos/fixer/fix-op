@@ -1,0 +1,9 @@
+#!/bin/sh
+# 実行役の入口（docs/repair.md §4）。sudoers の 1 行がこの file だけを引数なしで許す。env は全部捨てる。
+umask 077
+if [ "$#" -ne 0 ]; then
+  printf '{"ok":false,"code":"bad_request"}\n'
+  exit 64
+fi
+cd / || exit 70
+exec /usr/bin/env -i HOME=/var/e-nexus-fixer PATH=/usr/bin:/bin LANG=en_US.UTF-8 /usr/local/bin/node /usr/local/libexec/e-nexus-fixer/app/scripts/fixer-op.mjs

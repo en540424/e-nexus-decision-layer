@@ -17,6 +17,8 @@
  *     同期の handler は timer が回る前に終わるので、戻った後の実時間（performance.now）も測り、timeout_ms を超えていたら timeout として扱う（結果は捨てて retry の道）。
  */
 import { approvalProblem, currentDigest, needsApproval } from './approval.mjs';
+import { HandlerError } from './handler-error.mjs';
+import { isHint } from './envelope.mjs';
 import { MAX_BODY_BYTES } from './wire.mjs';
 
 export const DEFAULT_GRACE_MS = 5_000;
@@ -40,9 +42,11 @@ export const QUICK_INTENTS = new Set([
   // 2026-12-21 Human 決定（返事を速く・Duet には普通の言葉で）：work.request。status・find は読むだけ、analyze は Hermes の inbox へ 1 件渡すだけ（実行は hermes-auto）、
   // code は Claude Code の session を始めるだけ（道具は画面で許可）。5 分の回を待たせない
   'work.request',
+  // 2026-12-23（docs/repair.md §9）：読むだけの調べと、plan を作るだけ（変えるのは承認の後の fix.run）
+  'fix.check', 'fix.prepare',
 ]);
 /** quick 回でも、Human がカードか端末で承認した後（承認が内容と合い期限内）なら走らせてよい intent（2026-12-21：承認してから 5 分待たせない） */
-export const QUICK_APPROVED_INTENTS = new Set(['work.request', 'claude.session.start']);
+export const QUICK_APPROVED_INTENTS = new Set(['work.request', 'claude.session.start', 'fix.run']);
 export function quickEligible(task, handler) {
   if (!task || task.state !== 'queued' || !handler) return false;
   if (!QUICK_INTENTS.has(String(task.intent ?? '')) && !QUICK_APPROVED_INTENTS.has(String(task.intent ?? ''))) return false;
@@ -99,7 +103,9 @@ export async function runOnce({ store, policy, handlers, config = policy?.config
       }
     }
     for (const t of store.listTasks({ state: 'awaiting_approval' })) {
-      if (clock() - Date.parse(t.updated_at) > AWAITING_EXPIRY_MS) store.transition(t.task_id, 'expired', { event: 'awaiting_expired', code: 'approval_timeout', at: clock() });
+      // 台帳の awaiting_ttl_minutes（fix.run は plan と同じ 24 時間）。期限が短い物は「7 日」と案内しないように code を分ける
+      const minutes = policy?.entry?.(t.intent)?.awaiting_ttl_minutes;
+      if (clock() - Date.parse(t.updated_at) > (minutes ? minutes * 60_000 : AWAITING_EXPIRY_MS)) store.transition(t.task_id, 'expired', { event: 'awaiting_expired', code: minutes ? 'approval_window_closed' : 'approval_timeout', at: clock() });
     }
 
     // 2) 走らせる
@@ -164,7 +170,8 @@ export async function runOnce({ store, policy, handlers, config = policy?.config
         result = out?.result;
         if (result === undefined || Buffer.byteLength(JSON.stringify(result), 'utf8') > MAX_BODY_BYTES) throw Object.assign(new Error('result_size'), { code: 'result_invalid' });
       } catch (e) {
-        err = { code: CODE_RE.test(e?.code ?? '') ? e.code : 'handler_error', retryable: e?.retryable === true, expected: e?.expected === true };
+        err = { code: CODE_RE.test(e?.code ?? '') ? e.code : 'handler_error', retryable: e?.retryable === true, expected: e?.expected === true,
+          hint: e instanceof HandlerError && isHint(e.hint) ? e.hint : undefined }; // handler が自分で書いた 1 行だけ（他の例外の値は拾わない）
       }
       const at = clock();
       if (!err) {
@@ -188,7 +195,7 @@ export async function runOnce({ store, policy, handlers, config = policy?.config
         t = store.transition(t.task_id, 'retry_wait', { event: 'retry_scheduled', code: err.code, patch: { next_try_at: iso(at + wait), lease_until: null }, at });
       } else {
         // params の形の誤りで終わった時は、台帳の呼び方の 1 行を添える（依頼元の Bot が自分で直せる・2026-11-16）
-        const hint = /^params_/.test(err.code) ? policy?.entry?.(t.intent)?.usage : undefined;
+        const hint = err.hint ?? (/^params_/.test(err.code) ? policy?.entry?.(t.intent)?.usage : undefined);
         t = store.transition(t.task_id, 'failed', { event: 'failed', code: err.code, hint, patch: { lease_until: null }, at });
       }
       push(t, err.code);

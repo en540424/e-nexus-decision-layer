@@ -68,7 +68,7 @@ export function capabilitiesFor(policy, source, business) {
   const out = [];
   for (const intent of list) {
     const r = policy.reach({ source, business, intent });
-    if (!r.ok || r.class === 'forbidden') continue;
+    if (!r.ok || r.class === 'forbidden' || policy.entry(intent)?.hub_only) continue; // hub_only は依頼元が出せない
     const runs = r.class === 'auto' ? 'automatically' : r.class === 'ai_check' ? 'automatically_if_checks_pass' : 'after_human_approval';
     out.push({ intent, runs, ...(policy.entry(intent)?.usage ? { usage: policy.entry(intent).usage } : {}) });
   }

@@ -52,6 +52,12 @@ export function loadCatalog(file = DEFAULT_CATALOG) {
     // 確認カード（2026-12-18・approval-card.mjs）：card は何を・どこで・何が変わるかの決まった文。card_approval: false はカードでの承認から外す（Mac の端末の承認だけ）
     if (i.card !== undefined && !(i.card && typeof i.card === 'object' && ['what', 'where', 'changes'].every((k) => typeof i.card[k] === 'string' && i.card[k].length >= 1 && i.card[k].length <= 300) && Object.keys(i.card).length === 3)) bad(`${name}.card`);
     if (i.card_approval !== undefined && typeof i.card_approval !== 'boolean') bad(`${name}.card_approval`);
+    // 期限と作り手（2026-12-23・docs/repair.md §9）。hub_only は Task Hub の中（submitInternal）だけが作れる
+    const within = (v, lo, hi) => v === undefined || (Number.isInteger(v) && v >= lo && v <= hi);
+    if (!within(i.approval_ttl_minutes, 5, 1440)) bad(`${name}.approval_ttl_minutes`);
+    if (!within(i.awaiting_ttl_minutes, 5, 10_080)) bad(`${name}.awaiting_ttl_minutes`);
+    if (!within(i.max_attempts, 1, 3)) bad(`${name}.max_attempts`);
+    if (i.hub_only !== undefined && typeof i.hub_only !== 'boolean') bad(`${name}.hub_only`);
     // route（2026-12-21）：'work' だけ（誰が動くかを executor-route に聞く work.request）。auto には付けない（ai_check か human_required）
     if (i.route !== undefined && !(i.route === 'work' && i.class !== 'auto')) bad(`${name}.route`);
   }
@@ -121,6 +127,8 @@ export function validateConfig(c) {
     if (!m || typeof m !== 'object' || Array.isArray(m) || typeof m.state !== 'string' || !m.state.startsWith('/') || Object.keys(m).some((k) => k !== 'state' && k !== 'card')) bad('models');
     if (m.card !== undefined && !(m.card && typeof m.card === 'object' && !Array.isArray(m.card) && Object.keys(m.card).sort().join() === 'business,source' && Object.hasOwn(c.sources, m.card.source) && c.sources[m.card.source].businesses?.includes(m.card.business))) bad('models.card');
   }
+  // 決まった直し（2026-12-23・docs/repair.md）：電話 AI のひな形を読む kit の clone の場所
+  if (c.fix !== undefined && !(c.fix && typeof c.fix === 'object' && !Array.isArray(c.fix) && typeof c.fix.kit_dir === 'string' && c.fix.kit_dir.startsWith('/') && Object.keys(c.fix).length === 1)) bad('fix');
   if (c.business_backup_dir !== undefined && (typeof c.business_backup_dir !== 'string' || !c.business_backup_dir.startsWith('/'))) bad('business_backup_dir');
   return c;
 }

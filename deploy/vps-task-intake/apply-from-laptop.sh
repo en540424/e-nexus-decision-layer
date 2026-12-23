@@ -4,7 +4,8 @@
 # connect-from-mac.sh の 1・2 だけ（写す → VPS で vps-apply.sh）。**鍵は作らない・動かさない**（Mac の Keychain の作業が無い）。
 #
 #   bash deploy/vps-task-intake/apply-from-laptop.sh --ssh <user@host> [--identity <鍵の file>] \
-#        --source duet-commander --intents <a,b,...> --businesses e-nexus,e-step
+#        --source duet-commander --intents <a,b,...> --businesses e-nexus,e-step [--approval-key]
+#   --approval-key：承認の署名の鍵を VPS で作る（docs/repair.md §3・Mac を先に新しい版にする）。公開鍵は「APPROVAL_PUBLIC_KEY」の行で出る
 #
 # 使う場面：受け口のコード（intake.mjs・wire.mjs）を変えた時と、登録済みの bot（duet-commander）の intents を替える時。
 #   - 新しい bot の登録・新しい channel の鍵が要る作業は使わない（鍵の受け渡しがあるので Mac の connect-from-mac.sh）。
@@ -13,7 +14,7 @@
 # 変えないもの：VPS の既存の service・cloudflared・firewall・鍵。失敗した時は vps-apply.sh（intake-guard.sh）が前の版へ自動で戻す。
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-target=; identity=; source_id=; intents=; businesses=
+target=; identity=; source_id=; intents=; businesses=; extra=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --ssh) target="${2:-}"; shift 2 ;;
@@ -21,6 +22,7 @@ while [ $# -gt 0 ]; do
     --source) source_id="${2:-}"; shift 2 ;;
     --intents) intents="${2:-}"; shift 2 ;;
     --businesses) businesses="${2:-}"; shift 2 ;;
+    --approval-key) extra=(--approval-key); shift ;;
     *) echo "知らない引数：$1" >&2; exit 2 ;;
   esac
 done
@@ -47,7 +49,7 @@ git archive --format=tar.gz HEAD deploy/vps-task-intake deploy/vps-heartbeat scr
   | "${SSH[@]}" "$target" 'rm -rf task-intake-src && mkdir -p task-intake-src && tar xzf - -C task-intake-src'
 
 echo "2/3 VPS で入れ替え（sudo の password を聞かれたら VPS の password）"
-q="$(printf '%q ' --intake --source "$source_id" --intents "$intents" --businesses "$businesses")"
+q="$(printf '%q ' --intake ${extra[@]+"${extra[@]}"} --source "$source_id" --intents "$intents" --businesses "$businesses")"
 "${SSH[@]}" -t "$target" "if [ \"\$(id -u)\" = 0 ]; then bash task-intake-src/deploy/vps-task-intake/vps-apply.sh $q; else sudo bash task-intake-src/deploy/vps-task-intake/vps-apply.sh --handoff-owner \"\$(id -un)\" $q; fi" \
   || { echo "NG VPS の入れ替えが失敗しました（上の NG・WARN の行を Claude Code に伝えてください）。受け口の更新の失敗は VPS が前の版へ自動で戻しています" >&2; exit 1; }
 

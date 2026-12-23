@@ -10,6 +10,10 @@ import { userInfo } from 'node:os';
 import { contentDigest } from './envelope.mjs';
 
 export const APPROVAL_TTL_MS = 24 * 3_600_000;
+/** 決まった直しの実行（docs/repair.md）。承認の封の原文（proof）が無いと実行役が断る＝proof の無い承認を作らない */
+export const FIX_RUN_INTENT = 'fix.run';
+/** 台帳の approval_ttl_minutes（無ければ 24 時間）。台帳は呼ぶ側が渡す（実行役もこの file を使う＝ここで台帳を読まない） */
+export const approvalTtlMs = (entry) => (Number.isInteger(entry?.approval_ttl_minutes) ? entry.approval_ttl_minutes * 60_000 : APPROVAL_TTL_MS);
 export const confirmCodeOf = (task) => String(task.content_digest).slice(0, 12);
 /** 今の task の内容から計算し直した指紋（file が書き換えられていないか見る） */
 export const currentDigest = (task) => contentDigest({ source: task.source, business: task.business, intent: task.intent, params: task.params });
@@ -19,12 +23,13 @@ export function needsApproval(task) {
   if (task.class === 'human_required' || task.class === 'forbidden') return true;
   return task.class === 'ai_check' && task.decision?.gateway?.next !== 'candidate';
 }
-/** 承認の状態の問題。null＝実行してよい。missing／digest_mismatch／expired */
+/** 承認の状態の問題。null＝実行してよい。missing／digest_mismatch／expired／proof_missing（fix.run だけ） */
 export function approvalProblem(task, nowMs) {
   const a = task.approval;
   if (!a || typeof a.digest !== 'string') return 'missing';
   if (a.digest !== currentDigest(task)) return 'digest_mismatch';
   if (!(Date.parse(a.expires_at) > nowMs)) return 'expired';
+  if (task.intent === FIX_RUN_INTENT && typeof a.proof?.esig !== 'string') return 'proof_missing';
   return null;
 }
 
@@ -48,11 +53,13 @@ const VIA = new Set(['local', 'ssh']);
 const viaOf = (via) => (VIA.has(via) ? { via } : {});
 
 /** beforeRecord(task)：記録する直前（TTY・確認コードが通った後）に、承認する task を Human に見せる口。ここで見せた内容が承認の対象 */
-export function approve(store, id, { confirm, actor = userInfo().username, isTTY = false, now = store.now(), beforeRecord = null, via } = {}) {
+export function approve(store, id, { confirm, actor = userInfo().username, isTTY = false, now = store.now(), beforeRecord = null, via, ttlMs = APPROVAL_TTL_MS } = {}) {
   const g = gate(store, id, { confirm, isTTY });
   if (!g.ok) return g;
+  // 端末の承認には VPS の署名（esig）が無い＝実行役が必ず断る。承認できたように見せない
+  if (g.task.intent === FIX_RUN_INTENT) return { ok: false, code: 'fix_run_card_only' };
   beforeRecord?.(g.task);
-  const approval = { by: actor, at: new Date(now).toISOString(), digest: g.task.content_digest, expires_at: new Date(now + APPROVAL_TTL_MS).toISOString(), ...viaOf(via) };
+  const approval = { by: actor, at: new Date(now).toISOString(), digest: g.task.content_digest, expires_at: new Date(now + ttlMs).toISOString(), ...viaOf(via) };
   const t = store.transition(id, 'queued', { event: 'approved', patch: { approval }, at: now });
   return { ok: true, task: t };
 }
@@ -67,12 +74,15 @@ export function reject(store, id, { confirm, actor = userInfo().username, isTTY 
 /**
  * Duet の確認カードでの承認・却下（2026-12-18・docs/duet-approval-card.md）。呼ぶのは card-approval.mjs だけで、
  * 承認の封（approval ドメインの署名）・config の許可・カードの文の一致を見終えた後。TTY は要らない（Human は claude.ai の確認カードを押した）。
- * 記録は approve と同じ transition の道・同じ digest と 24 時間の期限。by は 'human'・via は 'duet_card'
+ * 記録は approve と同じ transition の道・同じ digest と期限（台帳の approval_ttl_minutes・無ければ 24 時間）。by は 'human'・via は 'duet_card'。
+ * proof（fix.run だけ）：開いた封の原文。実行役が署名・全文・期限を自分で確かめる材料
  */
-export function approveByCard(store, id, { confirm, now = store.now(), expiresAtMs = now + APPROVAL_TTL_MS } = {}) {
+export function approveByCard(store, id, { confirm, now = store.now(), expiresAtMs = now + APPROVAL_TTL_MS, proof = null } = {}) {
   const g = gate(store, id, { confirm }, 'awaiting_approval', { card: true });
   if (!g.ok) return g;
-  const approval = { by: 'human', via: 'duet_card', at: new Date(now).toISOString(), digest: g.task.content_digest, expires_at: new Date(expiresAtMs).toISOString() };
+  const fix = g.task.intent === FIX_RUN_INTENT;
+  if (fix && typeof proof?.esig !== 'string') return { ok: false, code: 'approval_not_signed' };
+  const approval = { by: 'human', via: 'duet_card', at: new Date(now).toISOString(), digest: g.task.content_digest, expires_at: new Date(expiresAtMs).toISOString(), ...(fix ? { proof } : {}) };
   const t = store.transition(id, 'queued', { event: 'approved', patch: { approval }, at: now });
   return { ok: true, task: t };
 }

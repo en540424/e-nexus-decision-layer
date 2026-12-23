@@ -89,6 +89,14 @@ sudo rm -rf /opt/e-nexus-task-intake /var/lib/e-nexus-task-intake && sudo userde
 - Mac の Keychain：`keychain-edl.sh delete task-intake-vps-intake`・`task-intake-url`（無ければ Mac は何もしない）
 - 1 つの bot だけ止める：`install.sh remove-source <id>`（鍵の失効＝以後 401。その bot の取りに来ていない依頼と板の状態も再起動の時に捨てる＝漏れた鍵で積まれた依頼を Mac へ渡さない）。鍵を替える時は remove → add
 
+## 承認の署名の鍵と一時停止（2026-12-23・docs/repair.md §3）
+
+- 鍵を作る：`vps-apply.sh --intake --approval-key …`（`apply-from-laptop.sh`・`connect-from-mac.sh` も `--approval-key` を受ける）。**Mac の Task Hub が `esig` を受ける版になってから**。公開鍵は `APPROVAL_PUBLIC_KEY <base64（SPKI）>` の行
+- 署名を止める：`/etc/e-nexus/task-intake.env` に `TASK_INTAKE_ESIG=off` を足して `systemctl restart e-nexus-task-intake`（Mac を前の版へ戻す時）
+- 承認を止める：`touch /etc/e-nexus/task-intake.approvals-paused`（`approve_task` は `approvals_paused`・再起動は要らない）。戻す：その file を消す
+- 外す時は `/etc/systemd/system/e-nexus-task-intake.service.d/`・`/etc/e-nexus/task-intake-approval.key`・`.pub` も消す
+- 鍵を作り直す：`.key`・`.pub` を消して `--approval-key` をもう一度（Mac の公開鍵も入れ直す）
+
 ## 費用
 
 VPS の既存の契約の範囲（追加なし）。AI の呼び出しなし。メモリ上限 256 MB・保存は数 MB。

@@ -484,10 +484,10 @@ export function openStore(dir, { now = () => Date.now(), lockHooks } = {}) {
       return file;
     },
     /** task にならなかった依頼の「受け付けなかった」を依頼元へ返す（認証済みの封で、依頼の鍵が読めた時だけ・理由はコードだけ） */
-    rejectNotice({ source, channel, idempotency_key: key, business = null, code }, at) {
+    rejectNotice({ source, channel, idempotency_key: key, business = null, code, hint = null }, at) {
       if (source === HUMAN_SOURCE || typeof key !== 'string' || !/^[A-Za-z0-9._:-]{8,128}$/.test(key) || !/^[a-z0-9_]{1,48}$/.test(String(code))) return null;
       const file = p('outbox', `${sha(`${source}|${key}|rejected`)}.json`);
-      writeAtomic(file, `${JSON.stringify({ task_ref: key, source, channel, business, state: 'rejected', updated_at: at, body: JSON.stringify({ state: 'rejected', code }) })}\n`);
+      writeAtomic(file, `${JSON.stringify({ task_ref: key, source, channel, business, state: 'rejected', updated_at: at, body: JSON.stringify({ state: 'rejected', code, ...(isHint(hint) ? { hint } : {}) }) })}\n`);
       return file;
     },
     listOutbox() {
