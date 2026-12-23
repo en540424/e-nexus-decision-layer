@@ -99,6 +99,17 @@ export async function submitLocal(input, { store, policy, now = Date.now(), sour
   return admit({ source, channel: LOCAL_CHANNEL, envelope: parsed.envelope, store, policy, now });
 }
 
+/**
+ * Task Hub が自分で作る依頼（2026-12-23）：モデルの切り替えの準備のカードなど。依頼元（source）の名前で作る＝その依頼元（Duet）が状態とカードを読める。
+ * 承認はしない。分類は外からの依頼と同じ policy を通る＝台帳より緩い扱いにはならない
+ */
+export async function submitInternal({ source, business, intent, params, idempotency_key, summary = '' }, { store, policy, now = Date.now() }) {
+  const channel = policy.config.sources[source]?.channels?.[0];
+  const parsed = parseEnvelope({ v: 1, idempotency_key, business, intent, params, summary });
+  if (!channel || !parsed.ok) return { ok: false, code: channel ? `envelope_${parsed.code}` : 'unknown_source' };
+  return admit({ source, channel, envelope: parsed.envelope, store, policy, now });
+}
+
 /** 呼び出し側は run.lock を持つこと（scripts/task-hub.mjs の intake が持つ）。inbox の *.json（1 file ＝ 1 封）を順に取り込み、done/ か rejected/ へ移す（残す＝監査）。普通の file 以外（symlink・FIFO）・大きすぎる file は読まずに rejected へ（開く時に O_NOFOLLOW・O_NONBLOCK で確かめる＝lstat の後の差し替えで止まらない） */
 export async function ingestInbox(dir, { keyFor, now = Date.now(), store, policy }) {
   const out = [];

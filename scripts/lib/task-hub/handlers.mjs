@@ -29,6 +29,7 @@ import { hermesWorkOf, isHermesJobTask } from './work-route.mjs';
 import { makeWorkRequestHandler } from './work-handler.mjs';
 import { inboxView } from '../inbox/dropbox-inbox.mjs';
 import { backupsView } from '../t7/backup-view.mjs';
+import { modelsView } from '../model-watch/view.mjs';
 import { buildLedger, writerProblem, writersView } from './writer-ledger.mjs';
 import { writeT7Memo } from '../t7/memo.mjs';
 
@@ -105,6 +106,7 @@ const statusQuery = ({ task, store, config, now }) => {
   // Dropbox の Mac mini受付（2026-12-21・config.inbox がある時だけ）：その業務は受付できなかった物の名前まで、他の業務は数だけ
   const inbox = inboxView(config, task.business, now);
   const backups = backupsView(config, now); // 控え 2 つの最後の結果（2026-12-23・config.backups がある時だけ）
+  const models = modelsView(config, now); // 使っている AI のモデルの終了予定（2026-12-23・config.models がある時だけ）
   return {
     result: {
       ...base, ...(r.ok ? { monitor: r.brief.monitor, counts: r.brief.counts, sections } : {}),
@@ -113,6 +115,7 @@ const statusQuery = ({ task, store, config, now }) => {
       ...(host ? { host } : {}),
       ...(inbox ? { inbox } : {}),
       ...(backups ? { backups } : {}),
+      ...(models ? { models } : {}),
       cycle: cycle && typeof cycle.code === 'string' ? { code: cycle.code.slice(0, 40), at: typeof cycle.at === 'string' ? cycle.at.slice(0, 40) : null } : null,
     },
   };

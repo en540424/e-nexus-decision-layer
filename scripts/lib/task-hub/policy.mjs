@@ -115,6 +115,12 @@ export function validateConfig(c) {
   if (c.t7_memo !== undefined && !(c.t7_memo && typeof c.t7_memo === 'object' && !Array.isArray(c.t7_memo) && typeof c.t7_memo.enabled === 'boolean' && Object.keys(c.t7_memo).length === 1)) bad('t7_memo');
   // 控え 2 つの状況を出す元（2026-12-23・docs/offsite-backup.md）：{ state: "<mac-runtime-state の絶対 path>" }
   if (c.backups !== undefined && !(c.backups && typeof c.backups === 'object' && !Array.isArray(c.backups) && typeof c.backups.state === 'string' && c.backups.state.startsWith('/') && Object.keys(c.backups).length === 1)) bad('backups');
+  // モデルの終了の見張り（2026-12-23・docs/model-watch.md）：{ state: "<mac-runtime-state の絶対 path>", card?: { source, business } }。card がある時だけ、切り替えの準備の承認カードを作る
+  if (c.models !== undefined) {
+    const m = c.models;
+    if (!m || typeof m !== 'object' || Array.isArray(m) || typeof m.state !== 'string' || !m.state.startsWith('/') || Object.keys(m).some((k) => k !== 'state' && k !== 'card')) bad('models');
+    if (m.card !== undefined && !(m.card && typeof m.card === 'object' && !Array.isArray(m.card) && Object.keys(m.card).sort().join() === 'business,source' && Object.hasOwn(c.sources, m.card.source) && c.sources[m.card.source].businesses?.includes(m.card.business))) bad('models.card');
+  }
   if (c.business_backup_dir !== undefined && (typeof c.business_backup_dir !== 'string' || !c.business_backup_dir.startsWith('/'))) bad('business_backup_dir');
   return c;
 }

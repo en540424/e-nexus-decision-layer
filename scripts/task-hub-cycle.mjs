@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { jobStatus } from './lib/task-hub/hermes-jobs.mjs';
 import { openStore, tryLockDir } from './lib/task-hub/store.mjs';
 import { isHermesJobTask } from './lib/task-hub/work-route.mjs';
+import { modelWatchDue } from './model-watch.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_STORE = path.join(homedir(), 'e-nexus-runtime', 'mac-runtime-state', 'task-hub');
@@ -219,6 +220,13 @@ function fullCycle({ store, max, run, node, hermesDue = hermesAutoDue, spawnAuto
   if (!paused) {
     const biz = go('business', 'business-cycle.mjs', ['--store', store], RUN_TIMEOUT_MS);
     if (biz.exit === 0 && ['not_configured', 'not_due'].includes(biz.code)) steps.pop(); // 休眠・時刻前は段の一覧に残さない
+  }
+  // 使っている AI のモデルの終了の見張り（2026-12-23・docs/model-watch.md）：config.models がある時だけ・1 日 1 回。公式の公開ページを読むだけ。
+  // 読めない日が続いた時は状況のまとめ（models.attention）で知らせる＝段の問題にはしない
+  const watch = paused ? null : modelWatchDue(store);
+  if (watch) {
+    go('model_watch', 'model-watch.mjs', ['run', '--if-due', '--state', watch.state], 60_000);
+    if (watch.card) go('model_cards', 'model-watch.mjs', ['cards', '--store', store]);
   }
   if (pull.code !== 'not_configured') go('push', 'task-intake-sync.mjs', ['push', '--outbox', path.join(store, 'outbox'), '--sent', path.join(store, 'outbox-sent')]);
   // 状態の写し（2026-12-04・docs/claude-duet.md §8）：config.snapshot.enabled の時だけ。無効なら段の一覧に残さない

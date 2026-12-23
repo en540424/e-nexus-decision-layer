@@ -79,7 +79,7 @@
       "note": "休眠中。承認済みの依頼を、設定された Hermes の inbox に既にあるフォルダへ書くだけ（フォルダは作らない）。無ければ hermes_inbox_not_connected で終わる"
     },
     "claude.session.start": {
-      "card": {"what":"Mac mini の Claude Code で新しいセッションを始め、依頼文の作業をさせる","where":"Mac mini・Claude Code（~/e-nexus-runtime・Remote Control で claude.ai/code と Duet に出る）","changes":"Claude Code が作業を始める。道具を使うたびに claude.ai／Duet の画面で許可を聞く（permission mode default）。Max の定額の枠を使う（従量課金なし）"},
+      "card": {"what":"Mac mini の Claude Code で新しいセッションを始め、依頼文の作業をさせる","where":"Mac mini・Claude Code（~/e-nexus-runtime・Remote Control で claude.ai/code と Duet に出る）","changes":"Claude Code が作業を始める。普段の Claude Code と同じ自動モードで進む（道具のたびには聞かない。危ない操作は止まる）。Max の定額の枠を使う（従量課金なし）"},
       "class": "human_required", "handler": "claude.session.start", "timeout_ms": 30000,
       "flags": { "work_center": "operations", "execution_mode": "interactive", "environment": "dev", "touches_secrets": false, "paid_api": false, "external_send": false, "production_change": false, "irreversible": false },
       "params_schema": { "type": "object", "required": ["prompt"], "additionalProperties": false, "properties": { "prompt": { "type": "string", "minLength": 1, "maxLength": 2000 }, "name": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9 ._-]{0,59}$" }, "folder": { "type": "string", "enum": ["e-nexus-runtime", "e-nexus-decision-layer"] } } },

@@ -19,6 +19,7 @@ import { approvalNotice } from './approval-card.mjs';
 import { MAX_BODY_BYTES } from './wire.mjs';
 import { inboxView } from '../inbox/dropbox-inbox.mjs';
 import { backupsView } from '../t7/backup-view.mjs';
+import { modelsView } from '../model-watch/view.mjs';
 import { writersView } from './writer-ledger.mjs';
 
 export const SNAPSHOT_REF_PREFIX = 'snapshot.';
@@ -141,7 +142,7 @@ function fit(body) {
   if (ok()) return JSON.stringify(body);
   delete body.tasks;
   if (ok()) return JSON.stringify(body);
-  for (const k of ['capabilities', 'writers', 'backups', 'vault', 'inbox', 'runtime']) { delete body[k]; if (ok()) break; } // 最後まで落とせば必ず収まる
+  for (const k of ['capabilities', 'writers', 'models', 'backups', 'vault', 'inbox', 'runtime']) { delete body[k]; if (ok()) break; } // 最後まで落とせば必ず収まる
   return JSON.stringify(body);
 }
 
@@ -225,6 +226,7 @@ export async function buildSnapshots({ store, config, policy, now = Date.now(), 
       // Dropbox の Mac mini受付（2026-12-21）：status.query の詳細に無い業務（e-step）にも、その業務の受付の分を
       if (!body.runtime?.inbox) { const v = inboxView(config, business, now); if (v) body.inbox = v; }
       if (!body.runtime?.backups) { const v = backupsView(config, now); if (v) body.backups = v; } // 控え 2 つの結果（2026-12-23）
+      if (!body.runtime?.models) { const v = modelsView(config, now); if (v) body.models = v; } // モデルの終了予定（2026-12-23）
       // 出せる intent と、Mac での扱い（2026-12-07）：auto＝次の回（最大約 5 分）に無人で実行・human_required＝Mac で Human の承認の後。
       // 「全部が提案だけ」と Duet が思い込まない（VPS の説明文は承認の要る物の話）。台帳と config だけで決まる class（policy.reach）
       body.capabilities = capabilitiesFor(policy, source, business);

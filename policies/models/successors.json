@@ -1,0 +1,23 @@
+{
+  "$comment": "公式の終了のページだけでは出せない後継の案（人か Claude Code が調べて書く。source と checked_at を必ず付ける）。価格は見張りが公式の料金表から読み直し、読めない時だけ price を使う。候補は、いちばん勧める物を先に置く。",
+  "models": {
+    "gpt-4o-mini-transcribe": {
+      "checked_at": "2026-12-23",
+      "current_price": { "unit": "minute", "minute": 0.003 },
+      "sources": [
+        "https://developers.openai.com/api/docs/deprecations.md",
+        "https://developers.openai.com/api/docs/pricing.md",
+        "https://developers.openai.com/api/docs/guides/speech-to-text.md",
+        "https://developers.openai.com/api/docs/models/gpt-live-transcribe.md",
+        "https://developers.openai.com/api/docs/models/gpt-audio-1.5.md"
+      ],
+      "note": "2027-02-26 に whisper-1・gpt-4o-transcribe・gpt-4o-mini-transcribe・gpt-4o-transcribe-diarize が同じ日に終了。録音ファイルの文字起こし（/v1/audio/transcriptions）で OpenAI が勧めるのは、主で使っている gpt-transcribe だけ。",
+      "candidates": [
+        { "id": "no_fallback", "label": "予備を置かない", "reason": "同じ形で使える OpenAI の別のモデルが残らない", "price": null, "price_note": "追加の料金なし", "api_change": "予備の枝を外すか、失敗した時に主の gpt-transcribe をもう一度呼ぶ形に直す", "source": "https://developers.openai.com/api/docs/guides/speech-to-text.md" },
+        { "id": "gpt-audio-1.5", "label": "gpt-audio-1.5（会話用の API で文字にする）", "reason": "録音を受け取れる別のモデル。文字起こし専用ではないので、結果の比較が要る", "price": null, "price_note": "分あたりの料金は公表なし（音声の入力 100 万 token あたり 32 ドル）", "api_change": "大きい（Chat Completions。/v1/audio/transcriptions は使えない）", "source": "https://developers.openai.com/api/docs/models/gpt-audio-1.5.md" },
+        { "id": "gpt-live-transcribe", "label": "gpt-live-transcribe（通話中の文字起こし用）", "reason": "公式の後継の 1 つ。ただし録音ファイルを送る形では使えない", "price": { "unit": "minute", "minute": 0.017 }, "api_change": "大きい（Realtime の接続だけ。n8n の今の HTTP の呼び方は使えない）", "source": "https://developers.openai.com/api/docs/models/gpt-live-transcribe.md" },
+        { "id": "other_provider", "label": "他社の文字起こしを予備にする", "reason": "OpenAI 全体が止まった時の備えにもなる", "price": null, "price_note": "料金は未調査（新しい契約か鍵が要る）", "api_change": "大きい（別の会社の API と鍵）", "source": null }
+      ]
+    }
+  }
+}

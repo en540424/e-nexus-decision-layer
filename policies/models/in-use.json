@@ -1,0 +1,12 @@
+{
+  "$comment": "使っている AI のモデルの一覧（モデルの終了の見張りが読む・docs/model-watch.md）。実行時に API で呼ぶ物だけ。Claude Code の購読の別名（sonnet・opus など）は入れない。id は API に送る正確な名前。モデルを替えたら・足したらここも直す（直さないと見張れない）。",
+  "models": [
+    { "id": "gpt-6.1-terra", "provider": "openai", "used_by": "電話AI受付の要約", "role": "主", "api_shape": "Responses API（n8n の OpenAI ノード）", "since": "2026-12-23" },
+    { "id": "gpt-6-luna", "provider": "openai", "used_by": "電話AI受付の要約", "role": "予備", "api_shape": "Responses API（n8n の OpenAI ノード）", "since": "2026-12-23" },
+    { "id": "gpt-transcribe", "provider": "openai", "used_by": "電話AI受付の文字起こし", "role": "主", "api_shape": "/v1/audio/transcriptions（言語は languages[]）", "since": "2026-12-23" },
+    { "id": "gpt-4o-mini-transcribe", "provider": "openai", "used_by": "電話AI受付の文字起こし", "role": "予備", "api_shape": "/v1/audio/transcriptions（言語は language）", "since": "2026-12-23" },
+    { "id": "claude-haiku-5-5", "provider": "anthropic", "used_by": "Hermes（Mac mini の常駐の AI）", "role": "主", "api_shape": "Messages API", "since": "2026-10-31" },
+    { "id": "jev-latest", "provider": "typesafe", "used_by": "E-NEXUS の判断役（Jev）", "role": "主", "api_shape": "POST /v1/systemone。版を固定しない別名", "since": "2026-09-29" },
+    { "id": "eleven_v4", "provider": "elevenlabs", "used_by": "YouTube のナレーション", "role": "主", "api_shape": "ElevenLabs の音声合成（en-generate-hub）", "since": "2026-10-08" }
+  ]
+}
