@@ -314,3 +314,92 @@ test('監査（2026-12-07）の回帰：見出しでの話題の迂回・節ご�
   for (const keep of ['skeleton-structure-v2', 'pkg-config-wrapper', '10:30:45:00', '2026-12-04_E-NEXUS-Growth-CRM-Automation-Layer_MA-31', 'v1.2.3']) assert.equal(cleanLine(keep), keep, keep);
   for (const t of ['家族の予定', 'childcare plan', '育児の記録']) assert.match(cleanLine(t), /省略/, t);
 });
+
+/** 2026-12-24 Human 決定の例外（family_files）：作り物の名前だけ。開けた 2 つ・開けていない家族の記録 3 つ・家族の語が 1 行だけある普通の file */
+function makeFamilyVault() {
+  const dir = mkdtempSync(path.join(tmpdir(), 'vault-family-'));
+  const git = gitIn(dir);
+  git('init', '-q');
+  const put = (p, text) => { mkdirSync(path.dirname(path.join(dir, p)), { recursive: true }); writeFileSync(path.join(dir, p), text); };
+  const spec = '01_Projects/Family-App/家族アプリA_正本（v1）.md';
+  const log = '02_Development-Logs/2026-11/2026-11-05_家族アプリA_開発ログ.md';
+  put('01_Projects/INDEX.md', '# 一覧\n家族の旅行の記録はここ\nDuet の資料\n');
+  put('01_Projects/Family-App/日記.md', '# 家族の日記\n育児の記録 Duet 予定\n');
+  put('01_Projects/家族の予定.md', '# 家族の予定\nアプリ Duet 運動会\n');
+  put('01_Projects/Family-App/家族アプリA_パスワード.md', '# 家族\nDuet\n');
+  git('add', '.');
+  git(COMMIT, '-qm', '家族の記録を足す');
+  put(spec, '# 家族アプリA 正本\n\n## 家族の共有\n育児の記録を家族で共有する。Duet で確認。\n接続先 10.0.0.12\nパスワードは別に置く\n\n## Trading の節\n建玉 123\n\n## 次回\n画面 3 から\n');
+  put(log, '# 家族アプリA 開発ログ\n\n## 作業\n育児の記録の画面を作る。\n');
+  put('01_Projects/家族の予定.md', '# 家族の予定\nアプリ Duet 運動会 2\n');
+  git('add', '.');
+  git(COMMIT, '-qm', '家族アプリAの資料と予定を直す');
+  git('update-ref', 'refs/remotes/origin/master', 'HEAD');
+  const base = {
+    dir, fetch_minutes: 10,
+    areas: {
+      projects: { prefix: '01_Projects/', label: 'Projects', businesses: ['biz-a', 'biz-b'] },
+      'dev-logs': { prefix: '02_Development-Logs/', label: 'Dev logs', businesses: ['biz-a'] },
+    },
+    deny: ['Family-App', '家族アプリ', '除外する物'],
+  };
+  const v = validateVaultConfig({ ...base, family_files: { files: [spec, log], businesses: ['biz-a'] } }, ['biz-a', 'biz-b']);
+  return { dir, v, base, spec, log };
+}
+
+test('例外（family_files）：決めた開発資料は読める・検索と最近の更新でも見つかる。伏せ字とほかの話題の省略は残る', () => {
+  const { dir, v, spec, log } = makeFamilyVault();
+  try {
+    const r = readVault({ v, business: 'biz-a', path: spec, now: NOW });
+    assert.equal(r.title, '家族アプリA 正本');
+    assert.match(r.text, /育児の記録を家族で共有する/);
+    assert.match(r.text, /画面 3 から/);
+    assert.doesNotMatch(r.text, /10\.0\.0\.12|パスワードは別に|建玉/, 'IP・パスワードの行・Trading の節は今までどおり出さない');
+    assert.equal(readVault({ v, business: 'biz-a', path: spec.normalize('NFKC'), now: NOW }).path, spec, '受け口が NFKC に揃えた path でも読める');
+    assert.equal(readVault({ v, business: 'biz-a', path: spec, heading: '家族の共有', now: NOW }).section, '家族の共有');
+    assert.throws(() => readVault({ v, business: 'biz-a', path: spec, heading: 'trading', now: NOW }), { code: 'vault_query_denied' });
+    assert.match(readVault({ v, business: 'biz-a', path: log, now: NOW }).text, /画面を作る/);
+    for (const query of ['家族アプリA', '育児', '家族 記録']) {
+      const s = searchVault({ v, business: 'biz-a', query, now: NOW });
+      assert.deepEqual(s.items.map((i) => i.path).sort(), [spec, log].sort(), query);
+      assert.equal(s.total_files_matched, 2, query);
+      for (const i of s.items) { assert.match(i.title, /家族アプリA/); assert.ok(i.matches.length, i.path); }
+    }
+    // 家族の語の無い検索でも、開けた file と普通の file が見つかる
+    assert.deepEqual(searchVault({ v, business: 'biz-a', query: 'Duet', now: NOW }).items.map((i) => i.path).sort(), ['01_Projects/INDEX.md', spec].sort());
+    // 最近の更新：開けた file の path だけ・件名は出さない・同じ commit のほかの家族の file も出さない
+    const c = recentVault({ v, business: 'biz-a', days: 7, now: Date.now() });
+    assert.equal(c.items.length, 1);
+    assert.deepEqual(c.items[0].files.sort(), [spec, log].sort());
+    assert.match(c.items[0].subject, /省略/);
+    assert.equal(c.withheld, 1);
+    assert.doesNotMatch(JSON.stringify(c), /予定|日記/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('例外（family_files）：ほかの家族の記録は読めない・検索でも見つからない・ほかの業務と設定を外した時は今までどおり全部拒否', () => {
+  const { dir, v, base, spec, log } = makeFamilyVault();
+  try {
+    const others = ['01_Projects/Family-App/日記.md', '01_Projects/家族の予定.md', '01_Projects/Family-App/家族アプリA_パスワード.md', '01_Projects/Family-App/', '01_Projects/Family-App/無い.md'];
+    for (const p of others) assert.throws(() => readVault({ v, business: 'biz-a', path: p, now: NOW }), { code: 'vault_path_not_allowed' }, p);
+    // 開けていない file にしか無い語は、家族の語を付けても付けなくても出ない（有無も分からない）
+    for (const query of ['家族 運動会', '家族の日記', '家族の旅行', '家族 パスワード', '育児 trading']) assert.throws(() => searchVault({ v, business: 'biz-a', query, now: NOW }), { code: 'vault_query_denied' }, query);
+    assert.equal(searchVault({ v, business: 'biz-a', query: '運動会', now: NOW }).total_files_matched, 0);
+    assert.doesNotMatch(readVault({ v, business: 'biz-a', path: '01_Projects/INDEX.md', now: NOW }).text, /旅行/, '普通の file の家族の行は省略のまま');
+    assert.throws(() => readVault({ v, business: 'biz-a', path: '01_Projects/INDEX.md', heading: '家族', now: NOW }), { code: 'vault_query_denied' });
+    // ほかの業務・設定を外した時（元に戻した時）は、開けた 2 つも拒否に戻る
+    const off = validateVaultConfig(base, ['biz-a', 'biz-b']);
+    for (const [cfg, business] of [[v, 'biz-b'], [off, 'biz-a']]) {
+      for (const p of [spec, ...(business === 'biz-a' ? [log] : [])]) assert.throws(() => readVault({ v: cfg, business, path: p, now: NOW }), { code: 'vault_path_not_allowed' });
+      assert.throws(() => searchVault({ v: cfg, business, query: '家族アプリA', now: NOW }), { code: 'vault_query_denied' });
+      assert.equal(recentVault({ v: cfg, business, days: 7, now: Date.now() }).items.length, 0);
+    }
+    // 設定の検査：フォルダ・*・上の階層・area の外・ほかの下限・家族の語の無い file・知らない業務・多すぎ は書けない
+    const bad = (files, businesses = ['biz-a']) => assert.throws(() => validateVaultConfig({ ...base, family_files: { files, businesses } }, ['biz-a', 'biz-b']), /family_files/, JSON.stringify(files).slice(0, 80));
+    for (const p of ['01_Projects/Family-App/', '01_Projects/Family-App', '01_Projects/Family-App/*.md', '01_Projects/../家族.md', '/01_Projects/家族.md', '05_Business/家族.md', '01_Projects/家族のパスワード.md', '01_Projects/Family-Trading/a.md', '01_Projects/.家族/a.md', '01_Projects/普通.md']) bad([p]);
+    bad([]);
+    bad(Array.from({ length: 11 }, (_, i) => `01_Projects/家族${i}.md`));
+    bad([spec], ['biz-z']);
+    bad([log], ['biz-b']);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

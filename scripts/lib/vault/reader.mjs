@@ -10,6 +10,8 @@
  *   失敗しても前の origin/master で答え、fetch: failed と古さを返す（最新と偽らない）。
  * 時間：1 回の依頼の git の呼び出しは合わせて BUDGET_MS まで（超えたら手前で切って truncated）。
  * 書かない：Vault・Dropbox・どこにも書かない（store に fetch の試みの印を置くだけ）。
+ * 家族の話題の例外（2026-12-24・Human 決定）：config.vault.family_files に file 単位で書いた物だけは、家族の語の除外を外して読める・探せる（家族の話題を扱うアプリの開発資料のため）。
+ *   外すのは家族の語だけ＝ほかの下限・伏せ字・ほかの話題の省略はそのまま。フォルダは書けない。書いていない家族の file は今までどおり検索も読み取りもできない。
  * 監査（2026-12-07・独立 1 回）の指摘 1〜14 を反映：見出しでの話題の迂回・鍵の形の漏れ・ホスト名・家族の語・長い見出しの一覧で大きすぎ・全角の検索・symlink・
  *   伏せ字の出し過ぎ・grep の途中の失敗・code の塊の中の # 行・省略した行の点数・時間の上限と認証の問い合わせ。
  */
@@ -23,20 +25,25 @@ const EXT_OK = /\.(md|txt)$/i;
 const BUDGET_MS = 20_000;
 const RESULT_BYTES = 13_500; // 結果全体の目安（wire の 16 KiB から封と JSON の escape の分を残す）
 const GIT_ENV = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: 'ssh -o BatchMode=yes', GCM_INTERACTIVE: 'never' };
+/** 家族と子どもの語（下限と話題の両方で使う）。config.vault.family_files に書いた file にだけ、この語の除外を当てない */
+const FAMILY = /family|childcare|育児|母子|子育て|家族/i;
 /**
- * 下限の除外（config で外せない）：隠しフォルダ（.git・.obsidian・.claude 等の道具の設定）・Trading Lab 系・家族と子どもの領域・security・鍵の語・会話の書き出し。
+ * 下限の除外（config で外せない。家族の語だけは family_files の file に限って当てない）：隠しフォルダ（.git・.obsidian・.claude 等の道具の設定）・Trading Lab 系・家族と子どもの領域・security・鍵の語・会話の書き出し。
  * 語は path のどの部分に在っても当たる（NFKC・小文字で比べる）
  */
 export const FLOOR_DENY = Object.freeze([
   /(^|\/)\./,
   /trading|(^|[^a-z])lrp([^a-z]|$)|parallels|metatrader|(^|[^a-z])mt[45]([^a-z0-9]|$)|トレード|トレーディング|自動売買|口座|証券/i,
-  /family|childcare|育児|母子|子育て|家族/i,
+  FAMILY,
   /security|セキュリティ|secret|credential|password|passwd|鍵|token/i,
   /openai-export|chat-export|export_raw/i,
 ]);
+/** 家族のほかの対象外の話題（family_files の file にも当てる） */
+const TOPIC_BASE = /trading|(^|[^a-z])lrp|parallels|metatrader|(^|[^a-z])mt[45]([^a-z0-9]|$)|トレード|トレーディング|自動売買|口座番号|証券口座|実資金|約定|建玉|password|passwd|パスワード|秘密鍵|private key|api[_ -]?key\s*[:=]/i;
 /** 対象外の話題（行は省略・見出しなら節ごと省略・検索の語と見出しの指定は拒否・件名は出さない） */
-export const TOPIC_DENY = /trading|(^|[^a-z])lrp|parallels|metatrader|(^|[^a-z])mt[45]([^a-z0-9]|$)|トレード|トレーディング|自動売買|口座番号|証券口座|実資金|約定|建玉|family|childcare|家族|育児|母子|子育て|password|passwd|パスワード|秘密鍵|private key|api[_ -]?key\s*[:=]/i;
+export const TOPIC_DENY = new RegExp(`${TOPIC_BASE.source}|${FAMILY.source}`, 'i');
 const OMIT = '［この行は対象外の話題のため省略］';
+const OMIT_SUBJECT = '［この件名は対象外の話題のため省略］';
 const OMIT_SECTION = '［この節は対象外の話題のため省略］';
 
 /** 乱数らしい長い文字列（token・base64）：32 字以上・数字と大文字と小文字が各 4 以上・区切り（- _）が 2 以下＝普通の長い名前（kebab）は通す */
@@ -81,11 +88,14 @@ export class VaultError extends Error {
 }
 const vfail = (code, expected = true) => new VaultError(code, { expected });
 
-const topicDenied = (s) => TOPIC_DENY.test(fold(s));
+/** family＝true は family_files の file の中だけ（家族の語を対象外の話題に数えない） */
+const topicDenied = (s, family = false) => (family === true ? TOPIC_BASE : TOPIC_DENY).test(fold(s));
+/** 検索の語・見出しの指定に使えない語か（話題か下限の語） */
+const wordDenied = (s, family = false) => topicDenied(s, family) || FLOOR_DENY.some((re) => !(family === true && re === FAMILY) && re.test(fold(s)));
 /** 1 行を外へ出せる形に（伏せ字・対象外の話題の行は省略）。件名・題・検索の一致の行に使う */
-export function cleanLine(line) {
+export function cleanLine(line, { family = false } = {}) {
   const s = String(line).replace(/\r$/, '');
-  if (topicDenied(s)) return OMIT;
+  if (topicDenied(s, family)) return OMIT;
   let out = s;
   for (const [re, rep] of REDACT) out = out.replace(re, rep);
   return out;
@@ -108,7 +118,7 @@ export function headingLevels(lines) {
 /**
  * 文書全体を外へ出せる形に（行の数は変えない＝行番号はそのまま）：対象外の話題の見出しの節は節ごと省略・秘密鍵の塊は END まで省略・ほかは cleanLine
  */
-export function cleanDoc(lines) {
+export function cleanDoc(lines, { family = false } = {}) {
   const lv = headingLevels(lines);
   const out = new Array(lines.length);
   let skipLevel = 0; // 省略中の節の深さ（0＝省略していない）
@@ -116,11 +126,11 @@ export function cleanDoc(lines) {
   for (let i = 0; i < lines.length; i += 1) {
     const l = String(lines[i]).replace(/\r$/, '');
     if (lv[i] && skipLevel && lv[i] <= skipLevel) skipLevel = 0;
-    if (lv[i] && !skipLevel && topicDenied(l)) { skipLevel = lv[i]; out[i] = OMIT_SECTION; continue; }
+    if (lv[i] && !skipLevel && topicDenied(l, family)) { skipLevel = lv[i]; out[i] = OMIT_SECTION; continue; }
     if (skipLevel) { out[i] = OMIT_SECTION; continue; }
     if (/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/.test(l)) inKey = true;
     if (inKey) { out[i] = OMIT; if (/-----END [A-Z0-9 ]*PRIVATE KEY-----/.test(l)) inKey = false; continue; }
-    out[i] = cleanLine(l);
+    out[i] = cleanLine(l, { family });
   }
   return out;
 }
@@ -130,12 +140,15 @@ export function cleanDoc(lines) {
  * 直下のほかの物（整理の記録・道具・設定）は読ませない
  */
 export const ROOT_FILES = Object.freeze(['CLAUDE.md', 'README.md', 'AGENTS.md']);
+/** family_files に書ける数の上限（file 単位の例外＝一覧を目で確かめられる数に留める） */
+export const FAMILY_FILES_MAX = 10;
 const AREA_ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
 /**
  * config.vault の形（local の config.json・Human が決める）：
  *   { dir: "/abs/Vault の clone", fetch_minutes?: 5〜1440（既定 10）,
  *     areas: { <id>: { prefix: "01_Projects/", label: "…", businesses: ["e-nexus", …] } }（1〜20）,
  *     root_files?: { files: [ROOT_FILES の中から], businesses: [...] }（Vault 直下の決まりのファイル・area の id は root）,
+ *     family_files?: { files: ["<area の中の file の path の全体>", …（1〜10）], businesses: [...] }（家族の語の除外を当てない file・Human が中身を確かめて決めた物だけ）,
  *     deny?: ["<path の部品>", …]（下限に足すだけ） }
  */
 export function validateVaultConfig(v, businesses) {
@@ -160,6 +173,18 @@ export function validateVaultConfig(v, businesses) {
     if (!f || !Array.isArray(f.files) || !f.files.length || f.files.some((x) => !ROOT_FILES.includes(x))) bad('root_files.files');
     if (!Array.isArray(f.businesses) || !f.businesses.length || f.businesses.some((b) => !businesses.includes(b))) bad('root_files.businesses');
   }
+  if (v.family_files !== undefined) {
+    const f = v.family_files;
+    if (!f || typeof f !== 'object' || !Array.isArray(f.files) || !f.files.length || f.files.length > FAMILY_FILES_MAX) bad('family_files.files (1-10)');
+    if (!Array.isArray(f.businesses) || !f.businesses.length || f.businesses.some((b) => !businesses.includes(b))) bad('family_files.businesses');
+    f.files.forEach((p, i) => {
+      // file の path の全体だけ（フォルダ・* は書けない）。家族のほかの下限に当たる物・area の外・家族の語の無い物（例外が要らない）は拒否
+      if (typeof p !== 'string' || !EXT_OK.test(p) || p.startsWith('/') || /[*?\0\\]/.test(p) || p.split('/').some((x) => x === '' || x === '.' || x === '..') || p.length > 300) bad(`family_files.files[${i}]`);
+      if (!FAMILY.test(fold(p))) bad(`family_files.files[${i}] needs no exception`);
+      if (FLOOR_DENY.some((re) => re !== FAMILY && re.test(fold(p))) || nameDenied(p)) bad(`family_files.files[${i}] is denied by the floor`);
+      if (!Object.values(v.areas).some((a) => p.startsWith(a.prefix) && f.businesses.every((b) => a.businesses.includes(b)))) bad(`family_files.files[${i}] is outside the areas`);
+    });
+  }
   if (v.deny !== undefined && (!Array.isArray(v.deny) || v.deny.length > 50 || v.deny.some((d) => typeof d !== 'string' || !d || d.length > 80))) bad('deny');
   return v;
 }
@@ -175,14 +200,22 @@ export function areasFor(v, business, area = null) {
   return hit;
 }
 
-/** 除く path か（下限・config の deny・Dropbox の名前の下限）。拡張子・area は見ない */
-const deniedPath = (p, deny = []) => { const f = fold(p); return FLOOR_DENY.some((re) => re.test(f)) || deny.some((d) => f.includes(fold(d))) || nameDenied(p); };
+/** その business で家族の語の除外を当てない file（path の全体の一致だけ・無ければ空） */
+const NO_FAMILY = Object.freeze(new Set());
+export const familyFor = (v, business) => (v.family_files?.businesses.includes(business) ? new Set(v.family_files.files.map((p) => p.normalize('NFC'))) : NO_FAMILY);
+
+/** 除く path か（下限・config の deny・Dropbox の名前の下限）。拡張子・area は見ない。family の file には、下限と config の deny のうち家族の語の物だけを当てない */
+const deniedPath = (p, deny = [], family = NO_FAMILY) => {
+  const f = fold(p);
+  const ok = family.has(p.normalize('NFC'));
+  return FLOOR_DENY.some((re) => !(ok && re === FAMILY) && re.test(f)) || deny.some((d) => !(ok && FAMILY.test(fold(d))) && f.includes(fold(d))) || nameDenied(p);
+};
 /** path が読める範囲か（area の頭・拡張子・下限・config の deny・Dropbox の名前の下限） */
-export function pathAllowed(p, areas, deny = []) {
+export function pathAllowed(p, areas, deny = [], family = NO_FAMILY) {
   if (typeof p !== 'string' || !p || p.includes('\0')) return false;
   if (!EXT_OK.test(p)) return false;
   if (!areas.some(([, a]) => (a.exact ? p === a.prefix : p.startsWith(a.prefix)))) return false;
-  return !deniedPath(p, deny);
+  return !deniedPath(p, deny, family);
 }
 
 /** git の呼び出し（時間・出力の上限つき・1 回の依頼の合計は deadline まで・認証の問い合わせをしない） */
@@ -226,7 +259,7 @@ export function freshness({ dir, fetchMinutes = 10, attemptFile = null, run = sp
 }
 
 /** 読める file（普通の file の blob〔100644／100755〕だけ・symlink〔120000〕・submodule は外す） */
-function listFiles(git, areas, deny) {
+function listFiles(git, areas, deny, family) {
   const r = git(['ls-tree', '-r', '-z', REF, '--', ...areas.map(([, a]) => a.prefix)]);
   if (!r.ok) throw vfail('vault_unavailable', false);
   const out = [];
@@ -235,7 +268,7 @@ function listFiles(git, areas, deny) {
     if (tab < 0) continue;
     const [mode, type] = rec.slice(0, tab).split(' ');
     const p = rec.slice(tab + 1);
-    if (type === 'blob' && (mode === '100644' || mode === '100755') && pathAllowed(p, areas, deny)) out.push(p);
+    if (type === 'blob' && (mode === '100644' || mode === '100755') && pathAllowed(p, areas, deny, family)) out.push(p);
   }
   return out;
 }
@@ -250,10 +283,10 @@ function showText(git, p) {
   if (!r.ok) throw vfail(r.err === 'budget' ? 'vault_timeout' : 'vault_path_not_found');
   return r.out;
 }
-const titleOf = (clean, p) => {
+const titleOf = (clean, p, family = false) => {
   const lv = headingLevels(clean);
   const i = lv.findIndex((x) => x === 1);
-  const t = i >= 0 && clean[i] !== OMIT && clean[i] !== OMIT_SECTION ? clean[i].replace(/^#+\s*/, '') : cleanLine(path.posix.basename(p, path.posix.extname(p)));
+  const t = i >= 0 && clean[i] !== OMIT && clean[i] !== OMIT_SECTION ? clean[i].replace(/^#+\s*/, '') : cleanLine(path.posix.basename(p, path.posix.extname(p)), { family });
   return cut(t.trim(), 120);
 };
 const cut = (s, n) => { const a = [...s]; return a.length > n ? `${a.slice(0, n).join('')}…` : s; };
@@ -262,6 +295,7 @@ const fullwidth = (s) => [...s].map((c) => { const n = c.codePointAt(0); return 
 
 /**
  * 検索：file 名（path）・見出し・本文の語（空白で区切った語は全部を含む file だけ・3 語まで・全角の本文にも当たる）。
+ * 家族の語を含む検索は family_files の file だけを探す（1 つも当たらなければ今までどおり vault_query_denied＝ほかの家族の記録の有無も分からない）。
  * 並べ方：path の一致 +6・見出しの一致 +3・本文の行 +1（10 まで）→ 同点は path の逆順（日付で始まる名前は新しい順）。省略になる行は数えない
  */
 export function searchVault({ v, business, query, area = null, limit = 8, run = spawnSync, now = Date.now(), attemptFile = null }) {
@@ -269,11 +303,14 @@ export function searchVault({ v, business, query, area = null, limit = 8, run = 
   const deny = v.deny ?? [];
   const terms = [...new Set(String(query).normalize('NFKC').trim().split(/\s+/).filter(Boolean))].slice(0, 3);
   if (!terms.length) throw vfail('vault_query_empty');
-  if (terms.some((t) => topicDenied(t) || FLOOR_DENY.some((re) => re.test(fold(t))))) throw vfail('vault_query_denied');
+  const family = familyFor(v, business);
+  const familyQuery = terms.some((t) => FAMILY.test(fold(t)));
+  if (terms.some((t) => wordDenied(t, family.size > 0))) throw vfail('vault_query_denied');
   const deadline = Date.now() + BUDGET_MS;
   const fresh = freshness({ dir: v.dir, fetchMinutes: v.fetch_minutes ?? 10, attemptFile, run, now, deadline });
   const git = makeGit(v.dir, run, deadline);
-  const files = new Set(listFiles(git, areas, deny));
+  const files = new Set(listFiles(git, areas, deny, family).filter((p) => !familyQuery || family.has(p.normalize('NFC'))));
+  const isFamily = (p) => family.has(p.normalize('NFC'));
   const score = new Map();
   const add = (p, n) => score.set(p, (score.get(p) ?? 0) + n);
   for (const p of files) if (terms.every((t) => fold(p).includes(fold(t)))) add(p, 6);
@@ -291,7 +328,7 @@ export function searchVault({ v, business, query, area = null, limit = 8, run = 
     if (!files.has(p)) continue;
     const text = rest.join('\0');
     const matched = terms.filter((t) => fold(text).includes(fold(t)));
-    if (!matched.length || cleanLine(text) === OMIT) continue;
+    if (!matched.length || cleanLine(text, { family: isFamily(p) }) === OMIT) continue;
     const h = hits.get(p) ?? { lines: [], terms: new Set() };
     for (const t of matched) h.terms.add(t);
     h.lines.push({ line: Number(ln), text, heading: /^\s{0,3}#{1,6}\s/.test(text) });
@@ -301,6 +338,7 @@ export function searchVault({ v, business, query, area = null, limit = 8, run = 
     if (h.terms.size !== terms.length) { hits.delete(p); continue; } // 全部の語を含む file だけ
     for (const x of h.lines.slice(0, 10)) add(p, x.heading ? 3 : 1);
   }
+  if (familyQuery && !score.size && !partial) throw vfail('vault_query_denied');
   const ranked = [...score.entries()].sort((a, b) => b[1] - a[1] || b[0].localeCompare(a[0]));
   const lim = Math.min(Math.max(1, limit), 20);
   const items = [];
@@ -309,11 +347,11 @@ export function searchVault({ v, business, query, area = null, limit = 8, run = 
   for (const [p, s] of ranked.slice(0, lim)) {
     if (Date.now() > deadline - 1000) { timedOut = true; break; }
     let clean = [];
-    try { clean = cleanDoc(showText(git, p).split('\n')); } catch { /* 読めない file は題を file 名にする */ }
+    try { clean = cleanDoc(showText(git, p).split('\n'), { family: isFamily(p) }); } catch { /* 読めない file は題を file 名にする */ }
     const list = (hits.get(p)?.lines ?? []).filter((h) => clean[h.line - 1] !== undefined && clean[h.line - 1] !== OMIT && clean[h.line - 1] !== OMIT_SECTION)
       .sort((a, b) => Number(b.heading) - Number(a.heading) || a.line - b.line);
     const matches = list.slice(0, 3).map((h) => ({ line: h.line, text: cut(clean[h.line - 1].trim(), 160) }));
-    const item = { path: p, area: areas.find(([, a]) => p.startsWith(a.prefix))[0], title: titleOf(clean, p), score: s, matched_lines: list.length, last_commit: lastCommit(git, p), matches };
+    const item = { path: p, area: areas.find(([, a]) => p.startsWith(a.prefix))[0], title: titleOf(clean, p, isFamily(p)), score: s, matched_lines: list.length, last_commit: lastCommit(git, p), matches };
     total += bytes(item);
     if (total > 11_000) break;
     items.push(item);
@@ -347,20 +385,22 @@ export function readVault({ v, business, path: p, heading = null, fromLine = 1, 
   const areas = areasFor(v, business);
   const deny = v.deny ?? [];
   if (typeof p !== 'string' || p.startsWith('/') || p.split('/').includes('..')) throw vfail('vault_path_invalid');
-  if (heading !== null && (topicDenied(heading) || FLOOR_DENY.some((re) => re.test(fold(heading))))) throw vfail('vault_query_denied');
+  const family = familyFor(v, business);
+  const isFamily = [...family].some((f) => fold(f) === fold(p));
+  if (heading !== null && wordDenied(heading, isFamily)) throw vfail('vault_query_denied');
   const deadline = Date.now() + BUDGET_MS;
   const fresh = freshness({ dir: v.dir, fetchMinutes: v.fetch_minutes ?? 10, attemptFile, run, now, deadline });
   const git = makeGit(v.dir, run, deadline);
   // Task Hub の受け口は依頼の文字を NFKC に揃える（「（」→「(」・全角の空白→半角）。読める file の中から、揃えた形が同じ 1 つを選ぶ（2 つ以上なら選ばない）
-  const files = listFiles(git, areas, deny);
+  const files = listFiles(git, areas, deny, family);
   let want = p.normalize('NFC');
   if (!files.includes(want)) {
     const same = files.filter((f) => fold(f) === fold(p));
-    if (same.length !== 1) throw vfail(same.length ? 'vault_path_ambiguous' : (pathAllowed(want, areas, deny) ? 'vault_path_not_found' : 'vault_path_not_allowed'));
+    if (same.length !== 1) throw vfail(same.length ? 'vault_path_ambiguous' : (pathAllowed(want, areas, deny, family) ? 'vault_path_not_found' : 'vault_path_not_allowed'));
     want = same[0];
   }
   const raw = showText(git, want).split('\n');
-  const clean = cleanDoc(raw);
+  const clean = cleanDoc(raw, { family: isFamily });
   const lv = headingLevels(raw);
   let start = Math.max(1, Math.min(Number.isInteger(fromLine) ? fromLine : 1, raw.length));
   let end = raw.length;
@@ -376,7 +416,7 @@ export function readVault({ v, business, path: p, heading = null, fromLine = 1, 
     section = cut(clean[idx].replace(/^#+\s*/, '').trim(), 80);
   }
   const base = {
-    path: want, title: titleOf(clean, want), last_commit: lastCommit(git, want), ...(section ? { section } : {}),
+    path: want, title: titleOf(clean, want, isFamily), last_commit: lastCommit(git, want), ...(section ? { section } : {}),
     total_lines: raw.length, freshness: fresh,
     ...(!heading && start === 1 ? { outline: outline(clean, lv) } : {}),
   };
@@ -398,7 +438,8 @@ export function readVault({ v, business, path: p, heading = null, fromLine = 1, 
 
 /**
  * 最近の更新：origin/master の commit（days 日以内・既定 7）で、読める範囲の file を変えた物。
- * 対象外の話題・伏せ字の要る件名、除く path も変えた commit の件名は出さず件数だけ
+ * 対象外の話題・伏せ字の要る件名、除く path も変えた commit の件名は出さず件数だけ。
+ * その commit が family_files の file を変えていれば、件名を省略してその file の path だけを返す（同じ commit のほかの file は出さない）
  */
 export function recentVault({ v, business, area = null, days = 7, limit = 15, run = spawnSync, now = Date.now(), attemptFile = null }) {
   const areas = areasFor(v, business, area);
@@ -406,6 +447,7 @@ export function recentVault({ v, business, area = null, days = 7, limit = 15, ru
   const deadline = Date.now() + BUDGET_MS;
   const fresh = freshness({ dir: v.dir, fetchMinutes: v.fetch_minutes ?? 10, attemptFile, run, now, deadline });
   const git = makeGit(v.dir, run, deadline);
+  const family = familyFor(v, business);
   const since = iso(now - Math.min(Math.max(1, days), 60) * 86_400_000);
   const r = git(['log', REF, `--since=${since}`, '-n', '300', '-z', '--name-only', '--format=%x01%h%x09%cI%x09%s', '--', ...areas.map(([, a]) => a.prefix)], { timeout: 15_000 });
   if (!r.ok) throw vfail('vault_unavailable', false);
@@ -419,11 +461,15 @@ export function recentVault({ v, business, area = null, days = 7, limit = 15, ru
     const [ref, at, ...subj] = head.split('\t');
     const subject = subj.join('\t');
     const touched = rest.map((s) => s.trim()).filter(Boolean);
-    const filesChanged = touched.filter((p) => pathAllowed(p, areas, deny));
+    const filesChanged = touched.filter((p) => pathAllowed(p, areas, deny, family));
     if (!filesChanged.length) continue;
     const clean = cleanLine(subject);
-    if (clean === OMIT || clean !== subject || touched.some((p) => deniedPath(p, deny))) { withheld += 1; continue; }
-    const item = { ref, at, subject: cut(clean, 120), files: filesChanged.slice(0, 5), files_total: filesChanged.length };
+    let item = { ref, at, subject: cut(clean, 120), files: filesChanged.slice(0, 5), files_total: filesChanged.length };
+    if (clean === OMIT || clean !== subject || touched.some((p) => deniedPath(p, deny, family))) {
+      const own = filesChanged.filter((p) => family.has(p.normalize('NFC')));
+      if (!own.length) { withheld += 1; continue; }
+      item = { ref, at, subject: OMIT_SUBJECT, files: own.slice(0, 5), files_total: own.length };
+    }
     total += bytes(item);
     if (total > 11_000 || items.length >= lim) break;
     items.push(item);
