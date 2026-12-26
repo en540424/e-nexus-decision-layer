@@ -155,6 +155,12 @@ Duet → `submit_task` → VPS に預ける → **Mac が 5 分ごとに取り�
 - 作る組は **`config.snapshot.sources` に明示した依頼元×business だけ**（例 `{"duet-commander": ["e-nexus", "e-step"]}`）。VPS の鍵の businesses と同じにする（ずれた時に許されない business の写しを置かない＝独立監査 1）。Mac の取り込みも `snapshot.` で始まる key を `reserved_key` で拒み、拒否の知らせを板へ書かない
 - 止める・進捗を外す時は `node scripts/task-intake-sync.mjs snapshot --store <store> --retract yes` で VPS に残った写しを中身の無い印に替える（`get_status_snapshot` は missing を返す）
 - 記録済みの進捗（任意・既定は無し）：`config.snapshot.progress`（`vault_dir`・`projects`〔10 まで・それぞれに `businesses`・`subject_prefixes`（ERE で文字として）／`paths`〕・`fetch_minutes`〔30 以上・追跡の ref だけを fetch・20 秒で切る・失敗しても次は fetch_minutes 後〕）。Vault の origin/master の commit の件名（120 字まで）・日時・短い hash だけで、本文・差分は読まない。**実行中の Claude Code の session の中身ではない**（取れない。Remote Control は Human が直接見る用に残す）。E-STEP LINK は Mac の Vault の clone に見分けられる記録が無い＝「記録なし」と答える
+- MT5 の自動売買の状態（`mt5`・2026-12-26 Human の発注・任意・既定は無し）：`config.snapshot.mt5`（`monitor_dir`〔この Mac の監視の置き場の絶対 path〕・`businesses`〔出してよい business だけ〕）がある時だけ、写しに `mt5` の欄を足す（`scripts/lib/task-hub/mt5-view.mjs`）。監視が 1 分ごとに書く保存ずみの file（`monitor-status.json` と、止まり始めの時刻だけのための `alert-state.json`）を読むだけで、MT5・Windows・監視・注文・安全装置には触れない
+  - 入る物：動いているか・安全装置で止まっているか（最初に止まった日時と理由）・値段のデータ・今の建玉の数・この運用の取引の回数・最後の取引の日時と勝ち負け・作った時刻と古い印（10 分より古い）・えんさんの操作が要るか。`lines` はそのまま伝える日本語
+  - 入らない物：口座・名前・残高・金額・鍵・path。元の file の文字列は写さず、code が決めた文・時刻・数だけを出す（allowlist）
+  - file が無い・壊れている・古い・開けない（3 秒で切る）時は「分からない」と書き、ほかの欄は前と同じに作る。VPS の更新は要らない（写しの中身をそのまま返すため）
+  - 止める時は config の `snapshot.mt5` を消す（次の 5 分の回で欄が消える）。Vault の読み取りと進捗の件名の除外（Trading Lab 等）は変えていない
+  - 試験：`tests/duet-mt5-view-20261226.test.mjs`
 - 試験：`tests/claude-duet-snapshot-20261204.test.mjs`（1 回で読める〔x-api-key・Bearer〕・既存の道具と 5 分の往復・古さの表示と fresh→stale→very_stale・他の依頼元／許されない business／auto でない intent を返さない・違う鍵は 401・何度読んでも task を作らない・予約の key・Mac が止まると missing／very_stale・VPS の再起動で写しと預かった依頼が残る・Hermes は承認待ちのまま・無効なら何もせず Keychain も読まない・Grok の往復・本文の上限と鍵が出ない・進捗の絞りと fetch の条件）
 
 ### 8-4. 長い仕事の完了の知らせ

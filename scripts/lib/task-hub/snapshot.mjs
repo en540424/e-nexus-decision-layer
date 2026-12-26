@@ -8,6 +8,7 @@
  *   他の依頼元の task は task.status の handler が除く（source で絞る）。他の business は作らない。
  * 鮮度：built_at（作った時刻）・runtime の generated_at（監視の brief を作った時刻）・cycle の時刻を入れ、リアルタイムではないと本文に書く。
  * 休眠：config.snapshot.enabled が true の時だけ（既定は作らない＝Human の承認で有効にする）。
+ * MT5（mt5・2026-12-26 Human の発注）：config.snapshot.mt5 がある時だけ、その中の business にだけ、保存ずみの監視の状態を短い日本語で（mt5-view.mjs・読むだけ・口座／残高／金額は入れない）。
  * 進捗（progress）：config.snapshot.progress がある時だけ、Vault の clone の origin/master の commit の件名・日時（記録済みの進捗）。実行中の session の状態ではない。
  */
 import { spawnSync } from 'node:child_process';
@@ -21,6 +22,7 @@ import { inboxView } from '../inbox/dropbox-inbox.mjs';
 import { backupsView } from '../t7/backup-view.mjs';
 import { modelsView } from '../model-watch/view.mjs';
 import { writersView } from './writer-ledger.mjs';
+import { mt5View, shortenMt5 } from './mt5-view.mjs';
 
 export const SNAPSHOT_REF_PREFIX = 'snapshot.';
 export const snapshotRef = (business) => `${SNAPSHOT_REF_PREFIX}${business}`;
@@ -128,6 +130,8 @@ function fit(body) {
   if (ok()) return JSON.stringify(body);
   if (body.capabilities) for (const c of body.capabilities) delete c.usage; // 呼び方の文は result.hint でも返る
   if (ok()) return JSON.stringify(body);
+  if (body.mt5) body.mt5 = shortenMt5(body.mt5); // そのまま伝える文は残す
+  if (ok()) return JSON.stringify(body);
   if (body.writers) for (const x of body.writers.active) { delete x.scope; delete x.scope_more; delete x.progress; delete x.since; delete x.pc; } // 誰が・どの作業か・古いか・重なりだけ残す（範囲は task.status の view writers で読める）
   if (ok()) return JSON.stringify(body);
   if (body.tasks) for (const k of Object.keys(body.tasks)) if (Array.isArray(body.tasks[k]?.items)) for (const it of body.tasks[k].items) delete it.approval; // 確認カードは usage の次に落とす（get_task_status で読める）
@@ -142,7 +146,7 @@ function fit(body) {
   if (ok()) return JSON.stringify(body);
   delete body.tasks;
   if (ok()) return JSON.stringify(body);
-  for (const k of ['capabilities', 'writers', 'models', 'backups', 'vault', 'inbox', 'runtime']) { delete body[k]; if (ok()) break; } // 最後まで落とせば必ず収まる
+  for (const k of ['capabilities', 'writers', 'models', 'backups', 'vault', 'inbox', 'mt5', 'runtime']) { delete body[k]; if (ok()) break; } // 最後まで落とせば必ず収まる
   return JSON.stringify(body);
 }
 
@@ -227,6 +231,7 @@ export async function buildSnapshots({ store, config, policy, now = Date.now(), 
       if (!body.runtime?.inbox) { const v = inboxView(config, business, now); if (v) body.inbox = v; }
       if (!body.runtime?.backups) { const v = backupsView(config, now); if (v) body.backups = v; } // 控え 2 つの結果（2026-12-23）
       if (!body.runtime?.models) { const v = modelsView(config, now); if (v) body.models = v; } // モデルの終了予定（2026-12-23）
+      { const v = mt5View(config, business, now); if (v) body.mt5 = v; } // MT5 の自動売買の状態（2026-12-26・throw しない＝ほかの欄を止めない）
       // 出せる intent と、Mac での扱い（2026-12-07）：auto＝次の回（最大約 5 分）に無人で実行・human_required＝Mac で Human の承認の後。
       // 「全部が提案だけ」と Duet が思い込まない（VPS の説明文は承認の要る物の話）。台帳と config だけで決まる class（policy.reach）
       body.capabilities = capabilitiesFor(policy, source, business);
